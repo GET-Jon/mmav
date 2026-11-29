@@ -1,0 +1,18 @@
+# Lot Logic 2.0 — shadow engine review
+
+This branch is for education and comparison only. Existing UX, calculations, server APIs, billing, pipeline and persistence remain authoritative. The shadow evaluator consumes the same snapshot, does not call providers, and produces no writes. Do not merge the comparison panel or its build flag into production.
+
+## Use
+On the `lot-logic-2.0-engine-review` Netlify branch build the comparison is visible above the existing Verdict cards. It also appears in local development, or in a non-production build with `LL_ENGINE_REVIEW=1`. A Netlify production context always disables the panel. New and reopened evaluations use the same panel. No separate customer-facing workflow is introduced.
+
+## Rules (experimental)
+- Expected opportunity and confidence are separate. Incomplete condition does not automatically erase upside; material unresolved risks block endorsement.
+- No comparable evidence and no explicit resale override means unpriced; explicit manual overrides stay provisional.
+- Scenario bounds are deterministic stress assumptions, NOT calibrated probabilities or forecasts. Use the existing normalized comp price range and minimum resale stress (5/10/15% by evidence grade), and condition ranges or labeled adverse cost allowances. Real-world losses can exceed the adverse scenario. No new provider calls.
+- Reuse the original 20% pre-recon acquisition-basis profit policy mathematically, but honor the configured minimum and dealer target; round required profit up and maximum bid down. These are intentional experimental policy differences, not approved changes to 1.0.
+- Distinguish nonviable expected economics, speculative upside, material risk, weak evidence, and resilience. Do not confuse missing data with zero exposure.
+- Decision is deterministic; no AI calls or probability claims. No changes to historical records or training data.
+- Existing risk grade is an input, not a new risk model. Dealer fit is a directional caution; future calibration is outstanding.
+
+## Regression
+`npx tsx scripts/run-decision-engine-v2-regressions.ts` exercises incomplete data, weak market evidence, high risk, no viable bid, configurations, fee/cost stress and rounding invariants. The existing regression suite remains unchanged.

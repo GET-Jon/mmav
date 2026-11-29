@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { EngineComparison } from "@/components/evaluation/engine-comparison";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { defaultDealSources, dealSourceForValue, type DealSourceProfile } from "@/lib/deal-source-profiles";
 import { PlanSelectionModal } from "@/components/billing/plan-selection-modal";
@@ -8173,6 +8174,21 @@ export function EvaluationWorkspace({
 
           {activeStage === "verdict" ? (
             <>
+              {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
+                <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel} input={{
+                  valuation: valuationInput,
+                  market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
+                    low: compSummary.lowAdjusted, high: compSummary.highAdjusted, median: compSummary.medianAdjusted,
+                    provisional: provisionalFallbackPricing, manualOverride: Boolean(finalTargetOverride && finalTargetOverride > 0) },
+                  condition: { status: conditionReviewStatus === "no_material_issues" ? "clear" : conditionReviewStatus,
+                    reviewed: conditionReviewComplete, materialRisk: hasMaterialConditionRisk, riskGrade: valuation.riskGrade,
+                    lowCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostLow : undefined,
+                    highCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostHigh : undefined },
+                  dealerFit: dealerFitResult.score,
+                  searching: evaluationRunning || marketCheckLoading,
+                  minimumProfit: activeAssumptions.bidSettings.minimumTargetProfit,
+                }} />
+              )}
               {compSummary.includedCount === 0 ? (
                 <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-950" role="status">
                   <strong>Unpriced review — no trusted comparable vehicles.</strong> Lot Logic cannot establish a defensible sale value or profit estimate. You may review the vehicle and work on comps, but do not use this screen as a bid recommendation. {recommendedCompSearchExhausted
