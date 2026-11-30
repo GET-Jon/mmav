@@ -1,3 +1,4 @@
+import { withMarketEstimate, type MarketEstimate } from "@/lib/decision-engine/market-v2";
 import type { EngineInput } from "@/lib/decision-engine/v2";
 import { compareEconomics } from "@/lib/decision-engine/comparison";
 import type { ValuationOutput } from "@/types/evaluation";
@@ -17,26 +18,26 @@ function difference(r:Row) {
   }
   return "Different";
 }
-export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian}: {
+export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketV2}: {
   input:EngineInput;legacy:ValuationOutput;legacyLabel:string;legacyScore:number|null;
-  marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
+  marketV2:MarketEstimate;marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
 }) {
-  const {result:v2,expected,allIn,profit,comparableScore,policyScore}=compareEconomics(input,legacy,legacyScore);
-  const priced=input.market.count>0 && input.valuation.targetResaleUsed>0 && !input.searching;
+  const {result:v2,expected,allIn,profit,comparableScore,policyScore}=compareEconomics(withMarketEstimate(input,marketV2),legacy,legacyScore);
+  const priced=(input.market.count>0 || input.market.manualOverride) && input.valuation.targetResaleUsed>0 && !input.searching;
   const hasBid=input.valuation.currentBid>0;
   const fit=input.dealerFit??null;
   const rows:Row[]=[
     {label:"Acquisition price",a:hasBid?input.valuation.currentBid:null,b:hasBid?input.valuation.currentBid:null,kind:"money",shared:true,note:"Same entered bid / ask."},
-    {label:"Expected sale estimate",a:priced?input.valuation.targetResaleUsed:null,b:expected?.resale??null,kind:"money",note:"2.0 uses the same retail estimate; it does not independently price the vehicle."},
+    {label:"Expected sale estimate",a:priced?input.valuation.targetResaleUsed:null,b:expected?.resale??null,kind:"money",note:"2.0 independently weights the available asking prices; dealer overrides are honored by both."},
     {label:"All-in cost",a:hasBid?legacy.allInCost:null,b:allIn,kind:"money",note:"Expected scenario uses the same entered acquisition and cost inputs."},
     {label:"Expected gross profit",a:priced&&hasBid?legacy.expectedGrossProfit:null,b:profit,kind:"money",note:"Sale less all-in cost; provisional when the sale estimate is provisional."},
     {label:"Deal Economics / 100",a:legacyScore,b:comparableScore,kind:"score",note:"Identical legacy scoring formula and 1.0 profit target (80% target attainment, 20% return on capital). Not a confidence or risk score."},
     {label:"Required gross profit",a:priced?legacy.desiredProfitTarget:null,b:expected?.requiredProfit??null,kind:"money",note:"Each engine’s own policy target; 2.0 honors the configured floor and rounds conservatively."},
     {label:"Recommended max buy",a:priced?legacy.maxSmartBid:null,b:v2.expectedCeiling,kind:"money",note:"Acquisition price ceiling before other costs; based on each engine’s expected profit policy."},
     {label:"Dealer fit",a:fit,b:fit,kind:"score",shared:true,note:"Existing dealer fit score; 2.0 does not independently calculate it."},
-    {label:"Selected comps",a:input.market.count,b:input.market.count,kind:"text",shared:true,note:"Same selected comparable listings."},
-    {label:"Close pricing peers",a:primaryCount,b:primaryCount,kind:"text",shared:true,note:"Same existing comp classification."},
-    {label:"Market pricing evidence",a:marketEvidence,b:marketEvidence,kind:"text",shared:true,note:"Existing market evidence label, not overall decision confidence."},
+    {label:"Pricing evidence count",a:input.market.count,b:marketV2.count,kind:"text",note:"2.0 includes eligible additional candidates and removes duplicate vehicles."},
+    {label:"Close pricing peers",a:primaryCount,b:marketV2.closeCount,kind:"text",note:"2.0 close peers require matching reported configuration, close mileage and uncapped adjustments."},
+    {label:"Market pricing evidence",a:marketEvidence,b:marketV2.confidence,kind:"text",note:"2.0 independently assesses pricing evidence. Not overall decision confidence."},
     {label:"Current active market age",a:activeAge,b:activeAge,kind:"days",shared:true,note:"Active listing age; not a prediction of time to sell."},
     {label:"Recent sold median",a:soldMedian,b:soldMedian,kind:"days",shared:true,note:"Historical sold timing when available; otherwise unknown."},
     {label:"Vehicle risk grade",a:legacy.riskGrade,b:input.condition.riskGrade,kind:"text",shared:true,note:"Existing condition/risk assessment."},
@@ -44,7 +45,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
   ];
   return <aside className="mt-4 border-2 border-dashed border-violet-500 bg-violet-50 p-4 text-sm text-slate-950" data-testid="engine-comparison">
     <h2 className="font-black">DEVELOPMENT ONLY — Lot Logic 1.0 vs 2.0</h2>
-    <p className="mt-1 text-xs">Same evaluation inputs. 2.0 is experimental and read-only. Shared rows are not independent tests. The current evaluator and saved decision remain authoritative.</p>
+    <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental and read-only. Shared rows are not independent tests. The current evaluator and saved decision remain authoritative.</p>
     <div className="mt-3 overflow-x-auto">
       <table className="w-full min-w-[740px] border-collapse bg-white text-left text-xs">
         <thead><tr>{["Metric","1.0 — current","2.0 — shadow","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>
@@ -54,6 +55,16 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
       </table>
     </div>
     <p className="mt-2 text-xs">1.0 persisted decision field: <strong>{legacy.decision}</strong> (distinct from evaluator wording). 2.0 is never persisted. “—” means unavailable, not zero.</p>
+    <div className="mt-4 border border-violet-300 bg-white p-3">
+      <h3 className="font-bold">2.0 market evidence — independent weighted asking-price estimate</h3>
+      <p>Retail: <strong>{money(marketV2.retail)}</strong> · Illustrative range: {money(marketV2.low)}–{money(marketV2.high)} · Evidence: {marketV2.confidence}</p>
+      <p>{marketV2.count} unique pricing candidates · {marketV2.closeCount} configuration-qualified close peers · {marketV2.effectiveCount} effective sample size</p>
+      {input.market.manualOverride && <p className="font-bold">Dealer retail override is active; both decisions use it instead of the independent estimate.</p>}
+      {marketV2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
+      <details className="mt-2"><summary className="cursor-pointer">Inspect pricing influence by listing</summary>
+        {marketV2.peers.map(p=><p key={p.id} className="text-xs">{p.label} · {money(p.price)} adjusted ask · {Math.round(p.weight/marketV2.peers.reduce((s,q)=>s+q.weight,0)*100)}% weight · {p.notes.join("; ")}</p>)}
+      </details>
+    </div>
     <div className="mt-4 border border-violet-300 bg-white p-3">
       <h3 className="font-bold">2.0 only — downside resilience &amp; decision guidance</h3>
       <p className="mt-1">Opportunity: <strong>{v2.opportunity}</strong> · Overall evidence confidence: <strong>{v2.confidence}</strong> · {v2.conditional?"Conditional":"Evidence and tested economics support pursuit"}</p>

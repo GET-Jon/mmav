@@ -16,3 +16,7 @@ On the review branch, the comparison is enabled by default above the existing Ve
 
 ## Regression
 `npx tsx scripts/run-decision-engine-v2-regressions.ts` exercises incomplete data, weak market evidence, high risk, no viable bid, configurations, fee/cost stress and rounding invariants. The existing regression suite remains unchanged.
+
+
+### Phase 2 — experimental market estimation
+The original selected-comp cohort and fallback median remain unchanged. The shadow estimator independently weights direct/near candidates by year, mileage, identity quality, incomplete configuration and capped corrections. It honors explicit exclusions, rejects supporting/rejected identities and reported material configuration conflicts, deduplicates by valid VIN or listing URL/id, and caps aggregate broader influence when at least two close peers exist. Additional eligible candidates already retrieved may participate; no new provider requests, no invented trim/year premium, no production or save changes. Manual retail overrides remain authoritative. The estimate uses adjusted asking prices plus the existing fast-sale discount; its range is a policy stress band (not sold-price validation or a statistical confidence interval). See scripts/run-market-v2-regressions.ts for synthetic and partial Lexus screenshot replay cases. Actual complete 52-candidate dataset and eventual sold outcomes are still needed to establish accuracy.
