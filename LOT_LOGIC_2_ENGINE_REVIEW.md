@@ -3,7 +3,7 @@
 This branch is for education and comparison only. Existing UX, calculations, server APIs, billing, pipeline and persistence remain authoritative. The shadow evaluator consumes the same snapshot, does not call providers, and produces no writes. Do not merge the comparison panel or its build flag into production.
 
 ## Use
-On the `lot-logic-2.0-engine-review` Netlify branch build the comparison is visible above the existing Verdict cards. It also appears in local development, or in a non-production build with `LL_ENGINE_REVIEW=1`. A Netlify production context always disables the panel. New and reopened evaluations use the same panel. No separate customer-facing workflow is introduced.
+On the review branch, the comparison is enabled by default above the existing Verdict cards, including PR #46 Deploy Preview builds where branch environment variables may be absent. An explicit Netlify production context always disables the panel. Do not merge the review panel or this branch-specific configuration into main. New and reopened evaluations use the same panel. No separate customer-facing workflow is introduced.
 
 ## Rules (experimental)
 - Expected opportunity and confidence are separate. Incomplete condition does not automatically erase upside; material unresolved risks block endorsement.

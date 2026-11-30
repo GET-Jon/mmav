@@ -3,11 +3,11 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
-  // Build-time flag: deliberately excluded from production and unrelated branches.
+  // This review-only branch contains the shadow UI. Do not depend on optional
+  // Netlify branch variables (Deploy Preview builds can omit or rename them).
+  // Explicit production contexts are always blocked; do not merge this branch.
   env: {
-    NEXT_PUBLIC_LL_ENGINE_REVIEW: process.env.CONTEXT !== "production" &&
-      (process.env.BRANCH === "lot-logic-2.0-engine-review" || process.env.NODE_ENV === "development" ||
-        process.env.LL_ENGINE_REVIEW === "1") ? "1" : "0",
+    NEXT_PUBLIC_LL_ENGINE_REVIEW: process.env.CONTEXT === "production" ? "0" : "1",
   },
 };
 
