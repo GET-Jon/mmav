@@ -8175,7 +8175,13 @@ export function EvaluationWorkspace({
           {activeStage === "verdict" ? (
             <>
               {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
-                <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel} input={{
+                <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
+                  legacyScore={hasEvaluationData && !needsCompSearch ? profitabilityScore : null}
+                  marketEvidence={provisionalFallbackPricing ? "Provisional retail estimate" : compConfidenceDisplay}
+                  primaryCount={compSummary.primaryCompCount ?? 0}
+                  activeAge={liquidityActiveDays || null}
+                  soldMedian={liquiditySoldMedian || null}
+                  input={{
                   valuation: valuationInput,
                   market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
                     low: compSummary.lowAdjusted, high: compSummary.highAdjusted, median: compSummary.medianAdjusted,

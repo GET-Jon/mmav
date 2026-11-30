@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { compareEconomics } from "../lib/decision-engine/comparison";
+import type { ValuationOutput } from "../types/evaluation";
 import { evaluateV2, type EngineInput } from "../lib/decision-engine/v2";
 const base: EngineInput = {
   valuation:{currentBid:15000,targetResaleUsed:30000,targetProfit:0,totalRiskPoints:0,costs:{auctionFee:700,transport:500,recon:1000,detailAdmin:350,generalRiskReserve:500,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},
@@ -42,3 +44,25 @@ for(let resale=5000;resale<50000;resale+=37){
   }
 }
 console.log("Decision engine v2 regression suite passed (20 scenarios + 1,217 resale stress iterations).");
+
+// User-reported Lexus RX test: reconstructed cost breakdown (actual breakdown unknown).
+// The comparison must preserve the 100/100 baseline despite provisional pricing.
+const lexusInput:EngineInput={
+  ...base,
+  valuation:{...base.valuation,targetResaleUsed:28000,currentBid:15000,costs:{auctionFee:700,transport:500,recon:0,detailAdmin:300,generalRiskReserve:300,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},
+  market:{count:6,confidence:"Low",provisional:true},
+  dealerFit:39,
+};
+const lexusLegacy:ValuationOutput={totalCostAdders:1800,allInCost:16800,expectedGrossProfit:11200,desiredProfitTarget:4700,maxSmartBid:21500,safeBid:21500,stretchBid:21500,riskGrade:"Low",decision:"Strong Buy"};
+const lexusComparison=compareEconomics(lexusInput,lexusLegacy,100);
+assert.equal(lexusComparison.comparableScore,100);
+assert.equal(lexusComparison.allIn,16800);
+assert.equal(lexusComparison.profit,11200);
+assert.equal(lexusComparison.result.confidence,"Low");
+assert.match(lexusComparison.result.verdict,/verify market/);
+assert.equal(compareEconomics({...lexusInput,minimumProfit:10000},lexusLegacy,100).comparableScore,100);
+assert.ok(compareEconomics({...lexusInput,minimumProfit:10000},lexusLegacy,100).policyScore!<100);
+assert.equal(compareEconomics({...lexusInput,market:{count:0,confidence:"None"}},lexusLegacy,null).comparableScore,null);
+assert.equal(compareEconomics({...lexusInput,searching:true},lexusLegacy,null).comparableScore,null);
+assert.equal(compareEconomics({...lexusInput,valuation:{...lexusInput.valuation,currentBid:0}},lexusLegacy,null).comparableScore,null);
+console.log("Apples-to-apples comparison regression suite passed (Lexus and missing-input cases).");

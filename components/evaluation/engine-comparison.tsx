@@ -1,45 +1,71 @@
 import type { EngineInput } from "@/lib/decision-engine/v2";
-import { evaluateV2 } from "@/lib/decision-engine/v2";
+import { compareEconomics } from "@/lib/decision-engine/comparison";
 import type { ValuationOutput } from "@/types/evaluation";
 
 const money = (n: number | null) => n === null || !Number.isFinite(n) ? "—" : n.toLocaleString("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0});
-export function EngineComparison({input,legacy,legacyLabel}: {input:EngineInput;legacy:ValuationOutput;legacyLabel:string}) {
-  const v2 = evaluateV2(input);
+type Value = number | string | null;
+type Kind = "money" | "score" | "days" | "text";
+type Row = { label:string; a:Value; b:Value; kind:Kind; note:string; shared?:boolean };
+const show = (n:Value,k:Kind) => n === null ? "—" : typeof n === "string" ? n : k === "money" ? money(n) : k === "score" ? n+"/100" : k === "days" ? Math.round(n)+"d" : String(n);
+function difference(r:Row) {
+  if (r.a === null || r.b === null) return "Not comparable";
+  if (r.shared) return "Shared";
+  if (r.a === r.b) return "Same";
+  if(typeof r.a === "number" && typeof r.b === "number") {
+    const d=r.b-r.a;
+    return (d>0?"+":"−")+(r.kind==="money"?money(Math.abs(d)):Math.abs(d)+(r.kind==="score"?" pts":""));
+  }
+  return "Different";
+}
+export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian}: {
+  input:EngineInput;legacy:ValuationOutput;legacyLabel:string;legacyScore:number|null;
+  marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
+}) {
+  const {result:v2,expected,allIn,profit,comparableScore,policyScore}=compareEconomics(input,legacy,legacyScore);
+  const priced=input.market.count>0 && input.valuation.targetResaleUsed>0 && !input.searching;
+  const hasBid=input.valuation.currentBid>0;
+  const fit=input.dealerFit??null;
+  const rows:Row[]=[
+    {label:"Acquisition price",a:hasBid?input.valuation.currentBid:null,b:hasBid?input.valuation.currentBid:null,kind:"money",shared:true,note:"Same entered bid / ask."},
+    {label:"Expected sale estimate",a:priced?input.valuation.targetResaleUsed:null,b:expected?.resale??null,kind:"money",note:"2.0 uses the same retail estimate; it does not independently price the vehicle."},
+    {label:"All-in cost",a:hasBid?legacy.allInCost:null,b:allIn,kind:"money",note:"Expected scenario uses the same entered acquisition and cost inputs."},
+    {label:"Expected gross profit",a:priced&&hasBid?legacy.expectedGrossProfit:null,b:profit,kind:"money",note:"Sale less all-in cost; provisional when the sale estimate is provisional."},
+    {label:"Deal Economics / 100",a:legacyScore,b:comparableScore,kind:"score",note:"Identical legacy scoring formula and 1.0 profit target (80% target attainment, 20% return on capital). Not a confidence or risk score."},
+    {label:"Required gross profit",a:priced?legacy.desiredProfitTarget:null,b:expected?.requiredProfit??null,kind:"money",note:"Each engine’s own policy target; 2.0 honors the configured floor and rounds conservatively."},
+    {label:"Recommended max buy",a:priced?legacy.maxSmartBid:null,b:v2.expectedCeiling,kind:"money",note:"Acquisition price ceiling before other costs; based on each engine’s expected profit policy."},
+    {label:"Dealer fit",a:fit,b:fit,kind:"score",shared:true,note:"Existing dealer fit score; 2.0 does not independently calculate it."},
+    {label:"Selected comps",a:input.market.count,b:input.market.count,kind:"text",shared:true,note:"Same selected comparable listings."},
+    {label:"Close pricing peers",a:primaryCount,b:primaryCount,kind:"text",shared:true,note:"Same existing comp classification."},
+    {label:"Market pricing evidence",a:marketEvidence,b:marketEvidence,kind:"text",shared:true,note:"Existing market evidence label, not overall decision confidence."},
+    {label:"Current active market age",a:activeAge,b:activeAge,kind:"days",shared:true,note:"Active listing age; not a prediction of time to sell."},
+    {label:"Recent sold median",a:soldMedian,b:soldMedian,kind:"days",shared:true,note:"Historical sold timing when available; otherwise unknown."},
+    {label:"Vehicle risk grade",a:legacy.riskGrade,b:input.condition.riskGrade,kind:"text",shared:true,note:"Existing condition/risk assessment."},
+    {label:"Evaluator verdict",a:legacyLabel,b:v2.verdict,kind:"text",note:"2.0 considers downside, missing information and dealer fit in its decision."},
+  ];
   return <aside className="mt-4 border-2 border-dashed border-violet-500 bg-violet-50 p-4 text-sm text-slate-950" data-testid="engine-comparison">
     <h2 className="font-black">DEVELOPMENT ONLY — Lot Logic 1.0 vs 2.0</h2>
-    <p className="mt-1 text-xs">Same evaluation inputs. 2.0 is experimental and read-only; it never changes the verdict, pipeline, AI summary, billing or saved data. Scenario ranges are illustrative stress tests, not probabilities.</p>
-    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-      <div className="border border-slate-300 bg-white p-3">
-        <h3 className="font-bold">1.0 — current engine</h3>
-        <p>Evaluator: <strong>{legacyLabel}</strong></p>
-        <p>Saved decision: <strong>{legacy.decision}</strong></p>
-        <p>Estimated sale: {money(input.valuation.targetResaleUsed)}</p>
-        <p>All-in: {money(legacy.allInCost)}</p>
-        <p>Gross profit: {money(legacy.expectedGrossProfit)}</p>
-        <p>Required profit: {money(legacy.desiredProfitTarget)}</p>
-        <p>Max buy: {money(legacy.maxSmartBid)}</p>
-        <p>Risk: {legacy.riskGrade}</p>
-        <p>Market confidence: {input.market.confidence}</p>
-      </div>
-      <div className="border border-violet-300 bg-white p-3">
-        <h3 className="font-bold">2.0 — shadow engine</h3>
-        <p>Verdict: <strong>{v2.verdict}</strong></p>
-        <p>Opportunity: {v2.opportunity}</p>
-        <p>Confidence: {v2.confidence}</p>
-        <p>Expected ceiling: {money(v2.expectedCeiling)}</p>
-        <p>Adverse ceiling: {money(v2.adverseCeiling)}</p>
-        <p>Expected profit headroom: {money(v2.cushion)}</p>
-        <p>{v2.conditional?"Conditional / not an unconditional endorsement":"Evidence and tested economics support pursuit"}</p>
-        {v2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
-      </div>
-    </div>
+    <p className="mt-1 text-xs">Same evaluation inputs. 2.0 is experimental and read-only. Shared rows are not independent tests. The current evaluator and saved decision remain authoritative.</p>
     <div className="mt-3 overflow-x-auto">
-      <table className="w-full min-w-[550px] border-collapse text-left text-xs">
-        <thead><tr>{["Scenario","Sale","Other costs","Gross profit","Required profit","Max buy"].map(c=><th className="border border-violet-200 p-2" key={c}>{c}</th>)}</tr></thead>
-        <tbody>{v2.scenarios.map(s=><tr key={s.name}><th className="border border-violet-200 p-2">{s.name}</th>{[s.resale,s.additionalCosts,s.profit,s.requiredProfit,s.maxBuy].map((n,i)=><td key={i} className="border border-violet-200 p-2">{money(n)}</td>)}</tr>)}</tbody>
+      <table className="w-full min-w-[740px] border-collapse bg-white text-left text-xs">
+        <thead><tr>{["Metric","1.0 — current","2.0 — shadow","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>
+        <tbody>{rows.map(r=><tr key={r.label} className={!r.shared&&r.a!==null&&r.b!==null&&r.a!==r.b?"bg-amber-50":""}>
+          <th className="border border-violet-200 p-2">{r.label}</th><td className="border border-violet-200 p-2">{show(r.a,r.kind)}</td><td className="border border-violet-200 p-2">{show(r.b,r.kind)}</td><td className="border border-violet-200 p-2"><strong>{difference(r)}</strong><p className="mt-1 text-slate-600">{r.note}</p></td>
+        </tr>)}</tbody>
       </table>
     </div>
-    {v2.nextActions.length>0&&<div className="mt-3"><strong>Next best actions</strong><ol className="list-decimal pl-5">{v2.nextActions.map(a=><li key={a}>{a}</li>)}</ol></div>}
-    <details className="mt-3 text-xs"><summary className="cursor-pointer">Scenario assumptions &amp; limitations</summary>{v2.assumptions.map(a=><p key={a}>{a}</p>)}</details>
+    <p className="mt-2 text-xs">1.0 persisted decision field: <strong>{legacy.decision}</strong> (distinct from evaluator wording). 2.0 is never persisted. “—” means unavailable, not zero.</p>
+    <div className="mt-4 border border-violet-300 bg-white p-3">
+      <h3 className="font-bold">2.0 only — downside resilience &amp; decision guidance</h3>
+      <p className="mt-1">Opportunity: <strong>{v2.opportunity}</strong> · Overall evidence confidence: <strong>{v2.confidence}</strong> · {v2.conditional?"Conditional":"Evidence and tested economics support pursuit"}</p>
+      <p>Economics score using 2.0’s own target: <strong>{show(policyScore,"score")}</strong> · Expected profit headroom: <strong>{money(v2.cushion)}</strong> · Adverse max buy: <strong>{money(v2.adverseCeiling)}</strong></p>
+      {v2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
+      <p className="mt-2 text-xs">Scenarios are illustrative stress tests, not calibrated probabilities.</p>
+      <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[550px] border-collapse text-left text-xs">
+        <thead><tr>{["Scenario","Sale","Other costs","Gross profit","Required profit","Max buy"].map(c=><th className="border border-violet-200 p-2" key={c}>{c}</th>)}</tr></thead>
+        <tbody>{v2.scenarios.map(s=><tr key={s.name}><th className="border border-violet-200 p-2">{s.name}</th>{[s.resale,s.additionalCosts,s.profit,s.requiredProfit,s.maxBuy].map((n,i)=><td key={i} className="border border-violet-200 p-2">{money(n)}</td>)}</tr>)}</tbody>
+      </table></div>
+      {v2.nextActions.length>0&&<div className="mt-3"><strong>Next best actions</strong><ol className="list-decimal pl-5">{v2.nextActions.map(a=><li key={a}>{a}</li>)}</ol></div>}
+      <details className="mt-3 text-xs"><summary className="cursor-pointer">Scenario assumptions &amp; limitations</summary>{v2.assumptions.map(a=><p key={a}>{a}</p>)}</details>
+    </div>
   </aside>;
 }
