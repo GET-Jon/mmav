@@ -7,8 +7,8 @@ export const metadata: Metadata = {
 };
 
 const projects = [
-  ["01", "PJX Media", "Knowledge system · in design", "A secure, source-aware AI workspace for turning a 15-year archive into research, campaign recommendations, and client-ready proposals.", "PJX", styles.pjx],
-  ["02", "OG Info", "Document intelligence · prototype", "A grounded question-and-answer system for complex oil and gas deal documents, with cited answers that make the evidence easy to inspect.", "OG", styles.og],
+  ["01", "Lot Logic", "Dealer intelligence · active platform", "AI-assisted vehicle evaluation for independent dealers, bringing local market comps, deal economics, condition, and next steps into one focused workflow.", "LL", styles.pjx],
+  ["02", "Can We Settle", "Settlement platform · product development", "A confidential settlement platform where parties enter their resolution parameters and an agreement can be reached automatically when their ranges overlap.", "CWS", styles.og],
   ["03", "Zachary Customs", "Intelligent operations · in development", "A connected shop platform that brings vehicle intake, expert judgment, estimates, parts, and scheduling into one practical workflow.", "ZC", styles.zc],
 ];
 const people = [
