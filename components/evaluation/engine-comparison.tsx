@@ -58,11 +58,11 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
     <div className="mt-4 border border-violet-300 bg-white p-3">
       <h3 className="font-bold">2.0 market evidence — independent weighted asking-price estimate</h3>
       <p>Retail: <strong>{money(marketV2.retail)}</strong> · Illustrative range: {money(marketV2.low)}–{money(marketV2.high)} · Evidence: {marketV2.confidence}</p>
-      <p>{marketV2.count} unique pricing candidates · {marketV2.closeCount} configuration-qualified close peers · {marketV2.effectiveCount} effective sample size</p>
+      <p>{marketV2.count} unique pricing candidates · {marketV2.closeCount} configuration-qualified close peers · {marketV2.adjustedCount} market-adjusted peers · {marketV2.effectiveCount} effective sample size</p>
       {input.market.manualOverride && <p className="font-bold">Dealer retail override is active; both decisions use it instead of the independent estimate.</p>}
       {marketV2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
       <details className="mt-2"><summary className="cursor-pointer">Inspect pricing influence by listing</summary>
-        {marketV2.peers.map(p=><p key={p.id} className="text-xs">{p.label} · {money(p.price)} adjusted ask · {Math.round(p.weight/marketV2.peers.reduce((s,q)=>s+q.weight,0)*100)}% weight · {p.notes.join("; ")}</p>)}
+        {marketV2.peers.map(p=><p key={p.id} className="text-xs">{p.label} · {p.classification} · {money(p.price)} subject-equivalent asking price · {Math.round(p.weight/marketV2.peers.reduce((s,q)=>s+q.weight,0)*100)}% weight · {p.notes.join("; ")}</p>)}
       </details>
     </div>
     <div className="mt-4 border border-violet-300 bg-white p-3">

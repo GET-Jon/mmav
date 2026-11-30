@@ -8177,7 +8177,7 @@ export function EvaluationWorkspace({
             <>
               {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
                 <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
-                  marketV2={estimateMarket({comps:independentComps,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
+                  marketV2={estimateMarket({comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
                     trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions})}
                   legacyScore={hasEvaluationData && !needsCompSearch ? profitabilityScore : null}

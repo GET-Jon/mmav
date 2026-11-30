@@ -3,11 +3,13 @@ import type { MarketComp } from "../../types/comps";
 import type { Assumptions } from "../../types/assumptions";
 import { calculateMileageAdjustment } from "../comps";
 import { canonicalDrivetrain, canonicalFuelType, canonicalTractionClass } from "../marketcheck/vehicle-identity";
+import { resolveVehicleGeneration } from "../vehicle-generations";
+import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
 import type { EngineInput, Evidence } from "./v2";
 
-export type MarketInput = { comps: MarketComp[]; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; assumptions: Assumptions };
-type Peer = { id:string; label:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[] };
-export type MarketEstimate = { retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
+export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; assumptions: Assumptions };
+type Peer = { id:string; label:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
+export type MarketEstimate = { retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; adjustedCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
 const positive=(n:number)=>Number.isFinite(n)&&n>0;
 const round=(n:number)=>Math.round(n/100)*100;
 const key=(c:MarketComp)=>{const vin=c.marketCheckDetails?.vin?.trim().toUpperCase();return vin&&/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)?vin:c.marketCheckDetails?.listingUrl?.trim()||c.id;};
@@ -23,10 +25,12 @@ function quantile(peers:Peer[],q:number) {
   return sorted.at(-1)?.price??0;
 }
 export function estimateMarket(input:MarketInput):MarketEstimate {
-  const result:MarketEstimate={retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
+  const result:MarketEstimate={retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
   const excluded=new Set(input.comps.filter(c=>c.dealerDecision==="exclude").map(key));
-  const unique=new Map<string,{peer:Peer;selected:boolean}>();
+  const unique=new Map<string,{peer:Peer;selected:boolean;observation:AdjustmentObservation}>();
+  const generation=resolveVehicleGeneration({make:input.make,model:input.model,year:input.year,trim:input.trim});
+  const targetTrim=exactTrim(input.trim);
   let rejected=0;
   for(const c of input.comps){
     const identity=c.equivalenceTier;
@@ -39,7 +43,7 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
       canonicalTractionClass(targetDrive)!==canonicalTractionClass(drive)||
       (targetDrive!=="2wd"&&drive!=="2wd"&&canonicalTractionClass(drive)==="two-wheel"));
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.
-    if(excluded.has(key(c))||(!c.included&&c.autoIncludeEligible===false)||!["direct","near"].includes(identity||"")||
+    if((generation&&(c.year<generation.startYear||c.year>generation.endYear))||excluded.has(key(c))||(!c.included&&c.autoIncludeEligible===false)||!["direct","near"].includes(identity||"")||
       !Number.isFinite(c.qualityScore)||c.qualityScore<Math.max(60,input.assumptions.compSettings.minimumQualityScore)||
       !positive(c.askingPrice)||!Number.isFinite(c.mileage)||c.mileage<0||!Number.isInteger(c.year)||yearGap>2||
       (targetFuel&&fuel&&targetFuel!==fuel)||driveConflict||
@@ -52,7 +56,7 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
     if(!positive(price)){rejected++;continue;}
     const missingTrim=!input.trim?.trim()||!c.trim?.trim()||/[/]|\bunknown\b/i.test(input.trim||"")||/\bunknown\b/i.test(c.trim||"");
     const missingConfig=(!targetFuel||!fuel||!targetDrive||!drive||!["awd","4wd","fwd","rwd"].includes(targetDrive)||!["awd","4wd","fwd","rwd"].includes(drive)||missingTrim);
-    const close=identity==="direct"&&!missingConfig&&yearGap<=1&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
+    const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(c.trim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     const notes=[identity==="direct"?"Direct identity":"Related trim/configuration",yearGap===0?"Same year":yearGap+" model year(s) away"];
     if(missingConfig)notes.push("Configuration not fully verified");
     if(m.capped)notes.push("Mileage correction capped");
@@ -62,11 +66,26 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
       (1/(1+Math.abs(m.mileageDelta)/25000))*(Math.min(100,c.qualityScore)/100)*
       (missingConfig ? .7 : 1)*(m.capped ? .3 : m.reliability==="caution" ? .5 : 1)*
       (c.included?1:.85);
-    const peer:Peer={id:c.id,label:[c.year,c.model,c.trim].filter(Boolean).join(" "),price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes};
+    const peer:Peer={id:c.id,label:[c.year,c.model,c.trim].filter(Boolean).join(" "),price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes,adjustments:[],classification:close?"Direct":"Directional"};
+    const region=c.region||[details?.city,details?.state].filter(Boolean).join(", ")||"";
+    const configuration=[details?.bodyType,details?.engine,details?.transmission,details?.cylinders].map(v=>String(v||"").trim().toLowerCase()).join("|");
+    const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(c.trim),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(c.trim)&&!/^\d+$/.test(exactTrim(c.trim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
     const old=unique.get(key(c));
-    if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price))unique.set(key(c),{peer,selected:c.included});
+    if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price))unique.set(key(c),{peer,selected:c.included,observation});
   }
   const entries=[...unique.values()].sort((a,b)=>a.peer.id.localeCompare(b.peer.id));
+  const observations=entries.map(e=>e.observation);
+  for(const {peer,observation} of entries){
+    if(peer.close)continue;
+    const adjustments=deriveAdjustments(observation,observations,input.year,targetTrim,!!generation);
+    if(adjustments?.length){
+      const delta=adjustments.reduce((sum,a)=>sum+a.amount,0);
+      if(!positive(peer.price+delta)||Math.abs(delta)>peer.price*.25)continue;
+      peer.price+=delta;peer.adjustments=adjustments;peer.classification="Market-adjusted";
+      peer.weight*=1.5;peer.uncertain=true;
+      peer.notes.push(...adjustments.map(a=>a.dimension+" "+a.from+" → "+a.to+": "+(a.amount>=0?"+":"−")+"$"+Math.abs(a.amount).toLocaleString("en-US")+" ("+a.pairs+" matched pairs)"));
+    }
+  }
   const peers=entries.map(e=>e.peer);
   if(!peers.length){result.reasons.push("No defensible direct or related pricing evidence; do not infer a retail price.");return result;}
   // A pile of weak observations cannot drown out a meaningful close-peer cohort.
@@ -91,12 +110,13 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
   result.retail=retail;result.median=round(median);result.low=round(Math.min(quantile(peers,.1),median*(1-stress))*(1-discount));
   result.high=round(Math.max(quantile(peers,.9),median*(1+stress))*(1-discount));result.confidence=confidence;
-  result.closeCount=closeCount;result.count=peers.length;result.effectiveCount=Math.round(effective*10)/10;
+  result.closeCount=closeCount;result.adjustedCount=peers.filter(p=>p.classification==="Market-adjusted").length;result.count=peers.length;result.effectiveCount=Math.round(effective*10)/10;
   result.extraCount=entries.filter(e=>!e.selected).length;
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
   result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
+  if(result.adjustedCount)result.reasons.push(result.adjustedCount+" listing(s) normalized with observed trim/year differences; matched asking-price evidence is not a sold-price premium. Adjusted peers remain lower-confidence than direct peers.");
   if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year listings near the subject mileage.");
-  if(peers.some(p=>p.uncertain))result.reasons.push("Trim, drivetrain or adjustment uncertainty reduces influence; no unsupported dollar premium is assumed.");
+  if(peers.some(p=>p.uncertain))result.reasons.push("Trim, drivetrain or adjustment uncertainty reduces influence; unresolved differences are not assigned an invented dollar premium.");
   if(result.extraCount)result.reasons.push(result.extraCount+" additional eligible candidate(s), not selected in 1.0, contributed to 2.0.");
   if(rejected)result.reasons.push(rejected+" candidate row(s) excluded by identity, data, quality or dealer-selection rules.");
   return result;

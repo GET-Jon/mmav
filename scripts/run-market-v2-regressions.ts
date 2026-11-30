@@ -36,3 +36,22 @@ assert.deepEqual(run([...lexus].reverse(),{trim:"350 Base/F Sport",drive:"4x2"})
 const mockInput={valuation:{targetResaleUsed:12345},market:{manualOverride:true}} as Parameters<typeof withMarketEstimate>[0];
 assert.equal(withMarketEstimate(mockInput,result),mockInput);
 console.log("Market v2 regressions passed.");
+
+// Matched same-market listing cohorts: 2020 Base -> 2019 Base -> 2019 F Sport.
+const cohort=(year:number,trim:string,ask:number,region="Charleston")=>Array.from({length:4},(_,i)=>comp(year+trim+region+i,{year,trim,region,askingPrice:ask+i*100,mileage:85000+i*1000,equivalenceTier:year===2019&&trim==="350 F Sport"?"direct":"near"}));
+const groups=[...cohort(2020,"350 Base",30000),...cohort(2019,"350 Base",27000),...cohort(2019,"350 F Sport",29000)];
+const subject={make:"Lexus",model:"RX",trim:"350 F Sport"};
+const learned=run(groups,subject);
+const both=learned.peers.find(p=>p.id==="2020350 BaseCharleston0")!;
+assert.equal(both.classification,"Market-adjusted");
+assert.deepEqual(both.adjustments.map(a=>[a.dimension,a.amount]),[["year",-3000],["trim",2000]]);
+assert.equal(both.price,29000);
+assert.equal(learned.adjustedCount,8);
+assert.equal(run(groups,{...subject,trim:"350 Base/F Sport"}).adjustedCount,0);
+assert.equal(run(groups.filter(c=>c.year!==2019||c.trim!=="350 Base"),subject).adjustedCount,0);
+assert.equal(run([...cohort(2020,"350 Base",30000,"Atlanta"),...cohort(2019,"350 Base",27000),...cohort(2019,"350 F Sport",29000)],subject).peers.filter(p=>p.id.startsWith("2020")&&p.classification==="Market-adjusted").length,0);
+const unstable=groups.map(c=>c.year===2019&&c.trim==="350 Base"&&c.id.endsWith("3")?{...c,askingPrice:39000}:c);
+assert.equal(run(unstable,subject).peers.find(p=>p.id==="2020350 BaseCharleston0")!.classification,"Directional");
+assert.equal(run([...groups,...cohort(2023,"350 F Sport",42000)],{...subject,year:2021}).peers.some(p=>p.id.startsWith("2023")),false);
+assert.deepEqual(run([...groups].reverse(),subject),learned);
+console.log("Matched trim and year adjustments:",JSON.stringify({adjusted:learned.adjustedCount,retail:learned.retail,example:both.adjustments}));
