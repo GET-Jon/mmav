@@ -5,7 +5,7 @@ export type Evidence = "High" | "Medium" | "Low" | "None";
 export type Condition = "clear" | "unknown" | "unreviewed" | "issues";
 export type EngineInput = {
   valuation: ValuationInput;
-  market: { count: number; confidence: Evidence; low?: number; high?: number; median?: number; provisional?: boolean; manualOverride?: boolean };
+  market: { count: number; confidence: Evidence; low?: number; high?: number; median?: number; provisional?: boolean; manualOverride?: boolean; variability?: "Insufficient" | "Low" | "Moderate" | "High"; minimumResaleStress?: number };
   condition: { status: Condition; reviewed: boolean; materialRisk: boolean; riskGrade: RiskGrade; lowCost?: number; highCost?: number };
   dealerFit?: number;
   searching?: boolean;
@@ -53,7 +53,8 @@ export function evaluateV2(input: EngineInput): DecisionResult {
   const preRecon = c.auctionFee+c.transport+c.detailAdmin+c.generalRiskReserve+c.brandRiskAdd;
   const floor = Math.max(2500, nonnegative(input.minimumProfit) ? input.minimumProfit : 0, v.targetProfit);
   const resale = v.targetResaleUsed;
-  const spread = confidence === "High" ? .05 : confidence === "Medium" ? .10 : .15;
+  const confidenceStress = confidence === "High" ? .05 : confidence === "Medium" ? .10 : .15;
+  const spread = Math.max(confidenceStress, nonnegative(market.minimumResaleStress)&&market.minimumResaleStress<=1?market.minimumResaleStress:0);
   // Stress bounds are illustrative policy assumptions until calibrated against completed deals.
   const observedLow = positive(market.low) && positive(market.median) ? resale * market.low / market.median : resale;
   const observedHigh = positive(market.high) && positive(market.median) ? resale * market.high / market.median : resale;
@@ -83,6 +84,7 @@ export function evaluateV2(input: EngineInput): DecisionResult {
     result.opportunity=a.profit!>=a.requiredProfit?"Resilient":e.profit!>=e.requiredProfit?"Promising / sensitive":f.profit!>=f.requiredProfit?"Speculative upside":"Economically unattractive";
   } else result.opportunity="Price-dependent";
   if (!hasMarket || confidence==="Low") { reasons.push("Resale evidence is provisional or limited."); nextActions.push("Improve comparable evidence; verify the resale assumption."); }
+  if (market.variability==="High") { reasons.push("Broader adjusted asking prices disagree substantially; valuation evidence and broader market variability are separate."); nextActions.push("Verify the source of broad market price disagreement."); }
   if (material) { reasons.push("Material vehicle risk needs independent verification."); nextActions.unshift("Resolve the material risk before committing capital."); }
   else if (unknown) { reasons.push("Condition is incomplete; adverse costs include an uncalibrated stress allowance."); nextActions.unshift("Confirm major mechanical, structural and title issues."); }
   if (finite(input.dealerFit) && input.dealerFit<55) { reasons.push("Limited dealer fit; economics alone may not reflect inventory strategy."); nextActions.push("Confirm fit with dealership purchasing strategy."); }
@@ -94,5 +96,6 @@ export function evaluateV2(input: EngineInput): DecisionResult {
   if(!hasMarket || confidence==="Low") { result.verdict="Promising — verify market evidence"; return result; }
   if(unknown || (finite(input.dealerFit)&&input.dealerFit<55)) { result.verdict=result.opportunity==="Resilient"?"Promising — verify key unknowns":"Conditional opportunity"; return result; }
   if(a.maxBuy===null||v.currentBid>a.maxBuy) { result.verdict="Worth investigating — sensitive to downside"; nextActions.push("Price for downside or verify the largest uncertainty."); return result; }
+  if(market.variability==="High"){ result.verdict="Promising — verify market variability"; return result; }
   result.verdict="Worth pursuing"; result.conditional=false; return result;
 }

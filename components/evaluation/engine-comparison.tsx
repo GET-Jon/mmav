@@ -26,6 +26,8 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
   clarificationContext?:ClarificationContext;marketInput:MarketInput;legacyMarketInput:ReviewInput["legacyMarket"];marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
 }) {
   const marketV2=estimateMarket(marketInput);
+  const d=marketV2.diagnostics;
+  const pct=(n:number|null)=>n===null?"—":Math.round(n*100)+"%";
   const questions=buildClarifications(marketInput,marketV2,input,clarificationContext);
   const scope=JSON.stringify([marketInput.make,marketInput.model,marketInput.year,marketInput.mileage,marketInput.trim,marketInput.fuel,marketInput.drive,input.valuation.currentBid,input.condition.status,questions]);
   const [answers,setAnswers]=useState<{scope:string;values:Record<string,string>}>({scope:"",values:{}});
@@ -96,6 +98,12 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
       <h3 className="font-bold">2.0 market evidence — independent weighted asking-price estimate</h3>
       <p>Retail: <strong>{money(marketV2.retail)}</strong> · Illustrative range: {money(marketV2.low)}–{money(marketV2.high)} · Evidence: {marketV2.confidence}</p>
       <p>{marketV2.count} unique pricing candidates · {marketV2.closeCount} configuration-qualified close peers · {marketV2.adjustedCount} market-adjusted peers · {marketV2.effectiveCount} effective sample size</p>
+      {d&&<div className="mt-2 border-t border-violet-100 pt-2 text-xs">
+        <p><strong>Close-peer valuation confidence: {marketV2.confidence}</strong> · <strong>Broader market price variability: {d.variability}</strong></p>
+        <p>Close-peer effective count: {d.closeEffectiveCount} · Close-peer weight share: {pct(d.closeWeightShare)} · Close-peer central spread: {pct(d.closeCentralSpread)} · Close-peer full spread: {pct(d.closeFullSpread)} · Weighted estimate vs close median: {pct(d.medianDivergence)}</p>
+        <p>Full-market central spread: {pct(d.broadCentralSpread)} · Full-market spread: {pct(d.broadFullSpread)} · Minimum downside price stress: {pct(d.minimumResaleStress)}</p>
+        <p>Confidence is evidence quality, not probability of sale. Broader disagreement remains part of the range and downside decision.</p>
+      </div>}
       {input.market.manualOverride && <p className="font-bold">Dealer retail override is active; both decisions use it instead of the independent estimate.</p>}
       {marketV2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
       <details className="mt-2"><summary className="cursor-pointer">Inspect pricing influence by listing</summary>

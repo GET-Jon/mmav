@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { estimateMarket, withMarketEstimate, type MarketInput } from "../lib/decision-engine/market-v2";
 import { defaultAssumptions } from "../lib/assumptions";
+import { evaluateV2, type EngineInput } from "../lib/decision-engine/v2";
 import { calculateCompSummary } from "../lib/comps";
 import type { MarketComp } from "../types/comps";
 const comp=(id:string,overrides:Partial<MarketComp>={}):MarketComp=>({id,included:true,source:"MarketCheck/API",distance:20,year:2019,model:"Lexus RX",trim:"350",mileage:85000,askingPrice:28000,qualityScore:90,equivalenceTier:"direct",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"},...overrides});
@@ -12,7 +13,26 @@ const related=Array.from({length:30},(_,i)=>comp("related"+i,{year:2021,askingPr
 const mixed=run([...close,...related]);
 assert.ok(mixed.retail!<30000,"Many weaker expensive comps cannot overwhelm close pricing peers");
 assert.equal(mixed.extraCount,30);
-assert.ok(mixed.confidence!=="High","Disagreement must lower confidence");
+// Broader disagreement no longer falsely downgrades dominant, coherent close evidence.
+assert.equal(mixed.confidence,"High");
+assert.equal(mixed.diagnostics?.variability,"High");
+assert.equal(mixed.diagnostics?.minimumResaleStress,.15);
+assert.ok(mixed.low!<=mixed.retail!*.85+100,"Broad disagreement must retain downside stress");
+const deal:EngineInput={valuation:{currentBid:1000,targetResaleUsed:0,targetProfit:0,totalRiskPoints:0,costs:{auctionFee:300,transport:200,recon:0,detailAdmin:300,generalRiskReserve:0,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},market:{count:0,confidence:"None"},condition:{status:"clear",reviewed:true,materialRisk:false,riskGrade:"Low"},dealerFit:90};
+const highRisk=evaluateV2(withMarketEstimate(deal,mixed));
+assert.ok(highRisk.conditional,"High broader variability must not receive an unconditional pursuit verdict");
+assert.equal(highRisk.verdict,"Promising — verify market variability");
+assert.ok(highRisk.nextActions.some(a=>a.includes("broad market price disagreement")));
+assert.equal(evaluateV2(withMarketEstimate(deal,run(close))).verdict,"Worth pursuing");
+assert.equal(run(close.slice(0,2)).confidence,"Low");
+assert.equal(run(close.slice(0,1)).diagnostics?.variability,"Insufficient");
+const dispersed=close.map((c,i)=>({...c,askingPrice:i<4?18000:40000}));
+assert.equal(run(dispersed).confidence,"Low","Disagreement within the close cohort still reduces valuation confidence");
+const strongerBroad=Array.from({length:40},(_,i)=>comp("broad"+i,{askingPrice:50000+i*100,equivalenceTier:"near",included:false,autoIncludeEligible:true}));
+const diluted=run([...close,...strongerBroad]);
+assert.ok(diluted.confidence!=="High","A broader cohort with substantial influence cannot establish high confidence");
+assert.equal(diluted.diagnostics?.variability,"High");
+
 assert.equal(run([comp("reject",{equivalenceTier:"reject",dealerDecision:"include"})]).retail,null);
 assert.equal(run([comp("hybrid",{marketCheckDetails:{fuelType:"Hybrid",drivetrain:"FWD"}})]).retail,null);
 assert.equal(run([comp("awd",{marketCheckDetails:{fuelType:"Gasoline",drivetrain:"AWD"}})]).retail,null);

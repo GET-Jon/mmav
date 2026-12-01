@@ -9,7 +9,9 @@ import type { EngineInput, Evidence } from "./v2";
 
 export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; assumptions: Assumptions };
 type Peer = { id:string; label:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
-export type MarketEstimate = { retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; adjustedCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
+export type MarketVariability = "Insufficient" | "Low" | "Moderate" | "High";
+export type EvidenceDiagnostics = { closeEffectiveCount:number; closeWeightShare:number; closeCentralSpread:number|null; closeFullSpread:number|null; broadCentralSpread:number; broadFullSpread:number; medianDivergence:number|null; variability:MarketVariability; minimumResaleStress:number };
+export type MarketEstimate = { diagnostics:EvidenceDiagnostics|null; retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; adjustedCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
 const positive=(n:number)=>Number.isFinite(n)&&n>0;
 const round=(n:number)=>Math.round(n/100)*100;
 const key=(c:MarketComp)=>{const vin=c.marketCheckDetails?.vin?.trim().toUpperCase();return vin&&/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)?vin:c.marketCheckDetails?.listingUrl?.trim()||c.id;};
@@ -26,7 +28,7 @@ function quantile(peers:Peer[],q:number) {
 }
 export type MarketTrace = { id:string; stage:string; reasons:string[]; normalized?: { targetFuel:string|null; fuel:string|null; targetDrive:string|null; drive:string|null; targetTrim:string; trim:string }; };
 export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void):MarketEstimate {
-  const result:MarketEstimate={retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
+  const result:MarketEstimate={diagnostics:null,retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
   const excluded=new Set(input.comps.filter(c=>c.dealerDecision==="exclude").map(key));
   const unique=new Map<string,{peer:Peer;selected:boolean;observation:AdjustmentObservation}>();
@@ -119,9 +121,26 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const fullSpread=(Math.max(...peers.map(p=>p.price))-Math.min(...peers.map(p=>p.price)))/median;
   const discount=input.assumptions.compSettings.fastSaleDiscount;
   if(!Number.isFinite(discount)||discount<0||discount>=1){result.reasons.push("Invalid fast-sale discount.");return result;}
-  const confidence:Evidence=closeCount>=8&&effective>=6&&closeWeight>=.8&&spread<=.12&&fullSpread<=.35?"High":
+  // Confidence measures the quality/consistency of the evidence carrying the valuation.
+  // Wider-market disagreement is separately measured and never silently removed from downside.
+  const closePeers=peers.filter(p=>p.close);
+  const closeEffective=closeTotal>0?closeTotal*closeTotal/closePeers.reduce((s,p)=>s+p.weight*p.weight,0):0;
+  const closeMedian=closeCount?quantile(closePeers,.5):null;
+  const closeSpread=closeMedian?(quantile(closePeers,.75)-quantile(closePeers,.25))/closeMedian:null;
+  const closeFullSpread=closeMedian?(Math.max(...closePeers.map(p=>p.price))-Math.min(...closePeers.map(p=>p.price)))/closeMedian:null;
+  const medianDivergence=closeMedian?Math.abs(median-closeMedian)/closeMedian:null;
+  const variability:MarketVariability=peers.length<2?"Insufficient":
+    fullSpread>.5||spread>.2||(medianDivergence??0)>.15?"High":
+    fullSpread>.35||spread>.12||(medianDivergence??0)>.10?"Moderate":"Low";
+  const confidence:Evidence=closeCount>=8&&closeEffective>=6&&closeWeight>=.8&&closeSpread!==null&&closeSpread<=.12&&closeFullSpread!==null&&closeFullSpread<=.35&&medianDivergence!==null&&medianDivergence<=.10?"High":
+    closeCount>=4&&closeEffective>=3&&closeWeight>=.6&&closeSpread!==null&&closeSpread<=.2&&closeFullSpread!==null&&closeFullSpread<=.5&&medianDivergence!==null&&medianDivergence<=.15?"Medium":"Low";
+  // For this increment only, retain the previous whole-cohort stress floor as a
+  // safety baseline. This isolates confidence changes from range calibration.
+  const previousConfidence:Evidence=closeCount>=8&&effective>=6&&closeWeight>=.8&&spread<=.12&&fullSpread<=.35?"High":
     closeCount>=4&&effective>=3&&closeWeight>=.6&&spread<=.2&&fullSpread<=.5?"Medium":"Low";
-  const stress=confidence==="High"?.05:confidence==="Medium"?.10:.15;
+  const stressFor=(level:Evidence)=>level==="High"?.05:level==="Medium"?.10:.15;
+  const stress=Math.max(stressFor(confidence),stressFor(previousConfidence));
+  result.diagnostics={closeEffectiveCount:Math.round(closeEffective*10)/10,closeWeightShare:closeWeight,closeCentralSpread:closeSpread,closeFullSpread,broadCentralSpread:spread,broadFullSpread:fullSpread,medianDivergence,variability,minimumResaleStress:stress};
   const retail=round(median*(1-discount));
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
   result.retail=retail;result.median=round(median);result.low=round(Math.min(quantile(peers,.1),median*(1-stress))*(1-discount));
@@ -130,6 +149,8 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   result.extraCount=entries.filter(e=>!e.selected).length;
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
   result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
+  result.reasons.push("Pricing confidence uses the close-peer cohort’s effective size, price consistency and influence on the weighted estimate. Overall asking-price dispersion is reported separately.");
+  if(variability==="High")result.reasons.push("High broader market price variability: verify why prices differ; the full-cohort downside stress and range remain in force.");
   if(result.adjustedCount)result.reasons.push(result.adjustedCount+" listing(s) normalized with observed trim/year differences; matched asking-price evidence is not a sold-price premium. Adjusted peers remain lower-confidence than direct peers.");
   if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year listings near the subject mileage.");
   if(peers.some(p=>p.uncertain))result.reasons.push("Trim, drivetrain or adjustment uncertainty reduces influence; unresolved differences are not assigned an invented dollar premium.");
@@ -143,6 +164,7 @@ export function withMarketEstimate(input:EngineInput,estimate:MarketEstimate):En
   if(input.market.manualOverride)return input;
   return {...input,valuation:{...input.valuation,targetResaleUsed:estimate.retail??0},market:{
     count:estimate.count,confidence:estimate.confidence,provisional:estimate.confidence==="Low",
+    variability:estimate.diagnostics?.variability,minimumResaleStress:estimate.diagnostics?.minimumResaleStress,
     low:estimate.low??undefined,high:estimate.high??undefined,median:estimate.retail??undefined,
   }};
 }
