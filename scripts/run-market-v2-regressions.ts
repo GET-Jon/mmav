@@ -75,3 +75,16 @@ assert.equal(run(unstable,subject).peers.find(p=>p.id==="2020350 BaseCharleston0
 assert.equal(run([...groups,...cohort(2023,"350 F Sport",42000)],{...subject,year:2021}).peers.some(p=>p.id.startsWith("2023")),false);
 assert.deepEqual(run([...groups].reverse(),subject),learned);
 console.log("Matched trim and year adjustments:",JSON.stringify({adjusted:learned.adjustedCount,retail:learned.retail,example:both.adjustments}));
+// Range sources are distinct; sparse data cannot establish empirical dispersion.
+assert.equal(run(close.slice(0,1)).rangeDiagnostics?.observedLow,null);
+assert.equal(run(close).rangeDiagnostics?.trimLow,null);
+assert.ok(run(close).rangeDiagnostics!.observedLow!>run(close).low!);
+const generic=[...cohort(2019,"XL",27000),...cohort(2019,"Limited",41000),...Array.from({length:60},(_,i)=>comp("volume"+i,{trim:"XLT",askingPrice:28000,equivalenceTier:"near"}))];
+const unknown=run(generic,{trim:"F Series"});
+assert.equal(unknown.rangeDiagnostics?.trimCohortCount,3);
+assert.ok(unknown.high!>=unknown.rangeDiagnostics!.trimHigh!);
+assert.ok(unknown.rangeDiagnostics!.trimHigh!>Math.max(unknown.rangeDiagnostics!.observedHigh!,unknown.rangeDiagnostics!.stressHigh));
+assert.equal(run(generic,{trim:"XLT"}).rangeDiagnostics?.trimLow,null);
+assert.equal(run(generic.filter(c=>c.trim==="XLT"),{trim:"F Series"}).rangeDiagnostics?.trimLow,null);
+assert.equal(run(generic.map(c=>c.trim==="Limited"?{...c,dealerDecision:"exclude"}:c),{trim:"F Series"}).rangeDiagnostics?.trimCohortCount,2);
+assert.deepEqual(run([...generic].reverse(),{trim:"F Series"}),unknown);

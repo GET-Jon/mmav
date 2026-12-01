@@ -104,6 +104,11 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
         <p>Full-market central spread: {pct(d.broadCentralSpread)} · Full-market spread: {pct(d.broadFullSpread)} · Minimum downside price stress: {pct(d.minimumResaleStress)}</p>
         <p>Confidence is evidence quality, not probability of sale. Broader disagreement remains part of the range and downside decision.</p>
       </div>}
+      {marketV2.rangeDiagnostics && <div className="mt-2 border-t border-violet-100 pt-2 text-xs">
+        <p><strong>Planning range basis</strong> — not a calibrated sale-price interval.</p>
+        <p>Weighted listing spread: {marketV2.rangeDiagnostics.observedLow===null?"Insufficient effective listings":money(marketV2.rangeDiagnostics.observedLow)+"–"+money(marketV2.rangeDiagnostics.observedHigh)} · Policy stress: {money(marketV2.rangeDiagnostics.stressLow)}–{money(marketV2.rangeDiagnostics.stressHigh)}</p>
+        {marketV2.rangeDiagnostics.trimLow!==null&&<p>Unresolved trim scenarios ({marketV2.rangeDiagnostics.trimCohortCount} supported cohorts): {money(marketV2.rangeDiagnostics.trimLow)}–{money(marketV2.rangeDiagnostics.trimHigh)}. Confirm trim to narrow uncertainty; the upper scenario is not a recommended bid.</p>}
+      </div>}
       {input.market.manualOverride && <p className="font-bold">Dealer retail override is active; both decisions use it instead of the independent estimate.</p>}
       {marketV2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
       <details className="mt-2"><summary className="cursor-pointer">Inspect pricing influence by listing</summary>

@@ -2,19 +2,15 @@
 import type { MarketInput, MarketEstimate } from "./market-v2";
 import { withMarketEstimate } from "./market-v2";
 import { evaluateV2, type EngineInput, type DecisionResult } from "./v2";
-import { exactTrim } from "./market-adjustments";
-import { calculateMileageAdjustment } from "../comps";
-import { canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
+import { genericTrim, observedTrimCohorts } from "./observed-trim-cohorts";
+import { canonicalFuelType } from "../marketcheck/vehicle-identity";
 
 export type ClarificationOption = { value:string; label:string; count?:number; retail?:number; ceiling?:number|null; adverseCeiling?:number|null; guidance:string };
 export type Clarification = { id:"trim"|"fuel"|"condition"; question:string; why:string; basis:"observed-cohorts"|"reported-conflict"|"policy-stress"; materiality:number|null; options:ClarificationOption[] };
 export type ClarificationContext = { reportedFuel?:string|null };
 const money=(n:number)=>"$"+Math.round(n).toLocaleString("en-US");
-const median=(n:number[])=>{const a=[...n].sort((x,y)=>x-y);return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2;};
-const rounded=(n:number)=>Math.round(n/100)*100;
 const knownFuel=(v:unknown)=>["gasoline","diesel","hybrid","plug-in hybrid","electric"].includes(canonicalFuelType(v));
 const unknownOption:ClarificationOption={value:"unknown",label:"I don’t know",guidance:"Continue with the existing qualified estimate; this uncertainty remains unresolved."};
-function genericTrim(v:string|null|undefined){return !exactTrim(v)||/^(f series|unspecified|unknown|other|not specified|n a)$/.test(exactTrim(v));}
 function atBid(result:DecisionResult,bid:number){return result.expectedCeiling!==null&&bid>0&&bid<=result.expectedCeiling;}
 export function buildClarifications(market:MarketInput,estimate:MarketEstimate,decision:EngineInput,context:ClarificationContext={}):Clarification[]{
   if(decision.searching||decision.valuation.hasAvoidFlag||decision.condition.riskGrade==="High/Avoid")return [];
@@ -32,30 +28,12 @@ export function buildClarifications(market:MarketInput,estimate:MarketEstimate,d
   // A trim-specific observed cohort is a directional what-if, not a causal trim premium.
   // Keep the existing identity and exclusion gates; use only unique accepted same-year, close-mileage listings.
   if(!decision.market.manualOverride&&genericTrim(market.trim)&&estimate.peers.length){
-    const byId=new Map(market.comps.map(c=>[c.id,c]));
-    const groups=new Map<string,{label:string;prices:number[]}>();
-    for(const peer of estimate.peers){
-      const c=byId.get(peer.id);if(!c||c.year!==market.year||genericTrim(c.trim)||c.qualityScore<75)continue;
-      const details=c.marketCheckDetails;
-      if(!knownFuel(targetFuel)||canonicalFuelType(details?.fuelType)!==targetFuel)continue;
-      const drive=compareDrivetrain(market.drive,details?.drivetrain);
-      if(drive!=="exact"&&drive!=="compatible")continue;
-      const m=calculateMileageAdjustment({comp:c,targetMileage:market.mileage,assumptions:market.assumptions});
-      if(m.capped||m.reliability!=="normal"||Math.abs(m.mileageDelta)>20000)continue;
-      const price=c.askingPrice+m.appliedAdjustment;
-      if(!Number.isFinite(price)||price<=0)continue;
-      const key=exactTrim(c.trim);const group=groups.get(key)??{label:c.trim,prices:[]};group.prices.push(price);groups.set(key,group);
-    }
-    const options:ClarificationOption[]=[];
-    for(const [value,g] of groups){
-      if(g.prices.length<3)continue;
-      const retail=rounded(median(g.prices)*(1-market.assumptions.compSettings.fastSaleDiscount));
-      if(!Number.isFinite(retail)||retail<=0)continue;
-      const scenario=evaluateV2({...baseline,valuation:{...baseline.valuation,targetResaleUsed:retail},
-        market:{count:g.prices.length,confidence:"Low",provisional:true,median:retail}});
-      options.push({value,label:g.label,count:g.prices.length,retail,ceiling:scenario.expectedCeiling,
-        guidance:"Directional cohort only; equipment, engine, condition and geography may differ. Verify the trim and rerun comparable qualification before relying on this estimate."});
-    }
+    const options:ClarificationOption[]=observedTrimCohorts(market,estimate.peers).map(g=>{
+      const scenario=evaluateV2({...baseline,valuation:{...baseline.valuation,targetResaleUsed:g.retail},
+        market:{count:g.count,confidence:"Low",provisional:true,median:g.retail}});
+      return {...g,ceiling:scenario.expectedCeiling,
+        guidance:"Directional cohort only; equipment, engine, condition and geography may differ. Verify the trim and rerun comparable qualification before relying on this estimate."};
+    });
     options.sort((a,b)=>(b.count??0)-(a.count??0)||a.value.localeCompare(b.value));
     const ceilings=options.map(o=>o.ceiling).filter((x):x is number=>x!==null&&x!==undefined);
     const spread=ceilings.length>=2?Math.max(...ceilings)-Math.min(...ceilings):0;

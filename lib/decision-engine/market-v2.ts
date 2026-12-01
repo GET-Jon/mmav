@@ -5,13 +5,15 @@ import { calculateMileageAdjustment } from "../comps";
 import { canonicalDrivetrain, canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
+import { observedTrimCohorts } from "./observed-trim-cohorts";
 import type { EngineInput, Evidence } from "./v2";
 
 export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; assumptions: Assumptions };
 type Peer = { id:string; label:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
 export type MarketVariability = "Insufficient" | "Low" | "Moderate" | "High";
 export type EvidenceDiagnostics = { closeEffectiveCount:number; closeWeightShare:number; closeCentralSpread:number|null; closeFullSpread:number|null; broadCentralSpread:number; broadFullSpread:number; medianDivergence:number|null; variability:MarketVariability; minimumResaleStress:number };
-export type MarketEstimate = { diagnostics:EvidenceDiagnostics|null; retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; adjustedCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
+export type RangeDiagnostics = { observedLow:number|null; observedHigh:number|null; stressLow:number; stressHigh:number; trimLow:number|null; trimHigh:number|null; trimCohortCount:number };
+export type MarketEstimate = { rangeDiagnostics:RangeDiagnostics|null; diagnostics:EvidenceDiagnostics|null; retail:number|null; low:number|null; high:number|null; median:number|null; confidence:Evidence; closeCount:number; adjustedCount:number; count:number; effectiveCount:number; extraCount:number; peers:Peer[]; reasons:string[] };
 const positive=(n:number)=>Number.isFinite(n)&&n>0;
 const round=(n:number)=>Math.round(n/100)*100;
 const key=(c:MarketComp)=>{const vin=c.marketCheckDetails?.vin?.trim().toUpperCase();return vin&&/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)?vin:c.marketCheckDetails?.listingUrl?.trim()||c.id;};
@@ -28,7 +30,7 @@ function quantile(peers:Peer[],q:number) {
 }
 export type MarketTrace = { id:string; stage:string; reasons:string[]; normalized?: { targetFuel:string|null; fuel:string|null; targetDrive:string|null; drive:string|null; targetTrim:string; trim:string }; };
 export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void):MarketEstimate {
-  const result:MarketEstimate={diagnostics:null,retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
+  const result:MarketEstimate={rangeDiagnostics:null,diagnostics:null,retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
   const excluded=new Set(input.comps.filter(c=>c.dealerDecision==="exclude").map(key));
   const unique=new Map<string,{peer:Peer;selected:boolean;observation:AdjustmentObservation}>();
@@ -143,8 +145,18 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   result.diagnostics={closeEffectiveCount:Math.round(closeEffective*10)/10,closeWeightShare:closeWeight,closeCentralSpread:closeSpread,closeFullSpread,broadCentralSpread:spread,broadFullSpread:fullSpread,medianDivergence,variability,minimumResaleStress:stress};
   const retail=round(median*(1-discount));
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
-  result.retail=retail;result.median=round(median);result.low=round(Math.min(quantile(peers,.1),median*(1-stress))*(1-discount));
-  result.high=round(Math.max(quantile(peers,.9),median*(1+stress))*(1-discount));result.confidence=confidence;
+  const observedLow=round(quantile(peers,.1)*(1-discount)), observedHigh=round(quantile(peers,.9)*(1-discount));
+  const stressLow=round(median*(1-stress)*(1-discount)), stressHigh=round(median*(1+stress)*(1-discount));
+  const cohorts=observedTrimCohorts(input,peers);
+  const trimLow=cohorts.length>=2?Math.min(...cohorts.map(c=>c.retail)):null;
+  const trimHigh=cohorts.length>=2?Math.max(...cohorts.map(c=>c.retail)):null;
+  const sufficientSpreadEvidence=peers.length>=3&&effective>=3;
+  result.rangeDiagnostics={observedLow:sufficientSpreadEvidence?observedLow:null,observedHigh:sufficientSpreadEvidence?observedHigh:null,stressLow,stressHigh,trimLow,trimHigh,trimCohortCount:cohorts.length};
+  result.retail=retail;result.median=round(median);
+  result.low=Math.min(observedLow,stressLow,trimLow??Infinity);
+  result.high=Math.max(observedHigh,stressHigh,trimHigh??-Infinity);result.confidence=confidence;
+  if(!sufficientSpreadEvidence)result.reasons.push("Too few effective listings to infer market dispersion; planning range includes policy stress, not a measured sale-price interval.");
+  if(trimLow!==null&&(trimLow<Math.min(observedLow,stressLow)||trimHigh!>Math.max(observedHigh,stressHigh)))result.reasons.push("Planning range expanded to include supported unresolved trim scenarios; these are directional asking-price cohorts, not verified sale prices or trim premiums.");
   result.closeCount=closeCount;result.adjustedCount=peers.filter(p=>p.classification==="Market-adjusted").length;result.count=peers.length;result.effectiveCount=Math.round(effective*10)/10;
   result.extraCount=entries.filter(e=>!e.selected).length;
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
