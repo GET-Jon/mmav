@@ -11,7 +11,7 @@ export function observedTrimCohorts(market:MarketInput,peers:readonly {id:string
   if(!genericTrim(market.trim))return [];
   const targetFuel=canonicalFuelType(market.fuel);
     const byId=new Map(market.comps.map(c=>[c.id,c]));
-    const groups=new Map<string,{label:string;prices:number[]}>();
+    const groups=new Map<string,{label:string;prices:number[];ids:string[]}>();
     for(const peer of peers){
       const c=byId.get(peer.id);if(!c||c.year!==market.year||genericTrim(c.trim)||c.qualityScore<75)continue;
       const details=c.marketCheckDetails;
@@ -22,9 +22,9 @@ export function observedTrimCohorts(market:MarketInput,peers:readonly {id:string
       if(m.capped||m.reliability!=="normal"||Math.abs(m.mileageDelta)>20000)continue;
       const price=c.askingPrice+m.appliedAdjustment;
       if(!Number.isFinite(price)||price<=0)continue;
-      const key=exactTrim(c.trim);const group=groups.get(key)??{label:c.trim,prices:[]};group.prices.push(price);groups.set(key,group);
+      const key=exactTrim(c.trim);const group=groups.get(key)??{label:c.trim,prices:[],ids:[]};group.prices.push(price);group.ids.push(c.id);groups.set(key,group);
     }
   return [...groups].filter(([,g])=>g.prices.length>=3).map(([value,g])=>({
-    value,label:g.label,count:g.prices.length,retail:rounded(median(g.prices)*(1-market.assumptions.compSettings.fastSaleDiscount))
+    value,label:g.label,count:g.prices.length,ids:g.ids,retail:rounded(median(g.prices)*(1-market.assumptions.compSettings.fastSaleDiscount))
   })).filter(g=>Number.isFinite(g.retail)&&g.retail>0).sort((a,b)=>b.count-a.count||a.value.localeCompare(b.value));
 }

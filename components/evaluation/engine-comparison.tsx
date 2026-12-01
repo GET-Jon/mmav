@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { buildClarifications, type ClarificationContext } from "@/lib/decision-engine/clarifications";
+import { type ClarificationContext, type ClarificationResponses } from "@/lib/decision-engine/clarifications";
 import { createReviewSnapshot, type ReviewInput } from "@/lib/decision-engine/review-snapshot";
 import { type MarketInput } from "@/lib/decision-engine/market-v2";
 import type { EngineInput } from "@/lib/decision-engine/v2";
@@ -22,24 +21,18 @@ function difference(r:Row) {
   }
   return "Different";
 }
-export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketInput,legacyMarketInput,clarificationContext,timing}: {
-  timing?:TimingEvidence;
+export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketInput,legacyMarketInput,clarificationContext,timing,responses={}}: {
+  timing?:TimingEvidence;responses?:ClarificationResponses;
   input:EngineInput;legacy:ValuationOutput;legacyLabel:string;legacyScore:number|null;
   clarificationContext?:ClarificationContext;marketInput:MarketInput;legacyMarketInput:ReviewInput["legacyMarket"];marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
 }) {
-  const review=acquisitionReview(marketInput,input,legacy,legacyScore,timing??{activeAge,soldMedian});
+  const review=acquisitionReview(marketInput,input,legacy,legacyScore,timing??{activeAge,soldMedian},undefined,{context:clarificationContext,responses});
   const {marketV2,marketability}=review;
   const d=marketV2.diagnostics;
   const pct=(n:number|null)=>n===null?"—":Math.round(n*100)+"%";
-  const questions=buildClarifications(marketInput,marketV2,input,clarificationContext);
-  const scope=JSON.stringify([marketInput.make,marketInput.model,marketInput.year,marketInput.mileage,marketInput.trim,marketInput.fuel,marketInput.drive,input.valuation.currentBid,input.condition.status,questions]);
-  const [answers,setAnswers]=useState<{scope:string;values:Record<string,string>}>({scope:"",values:{}});
-  const responses=answers.scope===scope?answers.values:{};
-  const answer=(id:string,value:string)=>setAnswers({scope,values:{...responses,[id]:value}});
-  const unanswered=questions.find(q=>!responses[q.id]);
   const {result:v2,expected,allIn,profit,comparableScore,policyScore}=review.comparison;
   function downloadReview() {
-    const snapshot=createReviewSnapshot({market:marketInput,legacyMarket:legacyMarketInput,decision:input,timing,clarificationContext,clarificationResponses:responses,
+    const snapshot=createReviewSnapshot({market:marketInput,legacyMarket:legacyMarketInput,decision:input,timing,clarificationContext,clarificationMode:"applied-v1",clarificationResponses:responses,
       display:{legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian}},legacy);
     const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:"application/json"}));
     const a=document.createElement("a");a.href=url;a.download="lot-logic-engine-review.json";document.body.appendChild(a);a.click();a.remove();
@@ -70,24 +63,13 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
     <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental. The preview can save a separate versioned 2.0 snapshot for pipeline comparison; the current evaluator and 1.0 saved decision remain authoritative.</p>
     <button type="button" disabled={input.searching} onClick={downloadReview} className="mt-2 rounded border border-violet-400 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Download benchmark snapshot (JSON)</button>
     <p className="mt-1 text-xs">Frozen inputs, both engine outputs and qualification traces. Includes listing VINs and your evaluation economics; keep private.</p>
-    <section className="mt-3 border border-violet-300 bg-white p-3" aria-label="Material information clarification">
-      <h3 className="font-bold">Improve this decision — optional clarification</h3>
-      <p className="text-xs mt-1">Only questions with observed decision impact or an explicit configuration conflict appear here. Answers are exploratory and do not modify or save the evaluation.</p>
-      {questions.length===0?<p className="mt-2 text-xs">No material clarification identified from the available evidence. Existing uncertainty and review guidance still apply.</p>:<>
-        {questions.filter(q=>responses[q.id]).map(q=>{const option=q.options.find(o=>o.value===responses[q.id]);return <div key={q.id} className="mt-2 border-t border-violet-100 pt-2 text-xs">
-          <strong>{q.question}</strong> · {option?.label}
-          <p>{option?.guidance}</p>
-          {option?.retail!==undefined&&<p>Indicative retail: {money(option.retail)} · Indicative max buy: {money(option.ceiling??null)} · {option.count} observed peers</p>}
-          {option?.adverseCeiling!==undefined&&<p>Hypothetical adverse max buy: {money(option.adverseCeiling)}</p>}
-          <button type="button" className="underline text-violet-700" onClick={()=>{const next={...responses};delete next[q.id];setAnswers({scope,values:next});}}>Change answer</button>
-        </div>})}
-        {unanswered&&<div className="mt-3 border-t border-violet-200 pt-3">
-          <strong>{unanswered.question}</strong><p className="mt-1 text-xs">{unanswered.why}</p>
-          <div className="mt-2 flex flex-wrap gap-2">{unanswered.options.map(o=><button type="button" key={o.value} onClick={()=>answer(unanswered.id,o.value)} className="rounded border border-violet-300 px-3 py-2 text-xs font-semibold hover:bg-violet-100">{o.label}</button>)}</div>
-        </div>}
-        {!unanswered&&<p className="mt-2 text-xs font-semibold">Clarification complete for this review. Unknown answers remain unresolved; the original verdict is still in force.</p>}
-      </>}
-    </section>
+    {review.questions.length>0&&<section className="mt-3 border border-violet-300 bg-white p-3 text-xs">
+      <strong>Market clarification</strong>
+      {review.questions.map(q=><p key={q.id}>{q.question} — {q.options.find(o=>o.value===review.clarificationResponses[q.id])?.label??"Not answered"}</p>)}
+      {review.clarificationApplied.map(a=><p key={a}>{a}</p>)}
+      <p>Return to Market to change your answers. Unanswered or unknown information remains unresolved.</p>
+    </section>}
+
     <div className="mt-3 overflow-x-auto">
       <table className="w-full min-w-[740px] border-collapse bg-white text-left text-xs">
         <thead><tr>{["Metric","1.0 — current","2.0 — shadow","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>

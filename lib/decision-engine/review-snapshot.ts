@@ -1,5 +1,5 @@
 /** Development-only, local download. No network, persistence or evaluator mutation. */
-import { buildClarifications, type ClarificationContext } from "./clarifications";
+import { type ClarificationContext } from "./clarifications";
 import { calculateCompSummary, calculateMileageAdjustment } from "../comps";
 import type { PrimaryTrace } from "../comps-pricing-cohort";
 import { calculateValuation } from "../valuation";
@@ -17,6 +17,7 @@ export type ReviewInput = {
   decision: EngineInput;
   clarificationContext?: ClarificationContext;
   timing?: TimingEvidence;
+  clarificationMode?: "applied-v1";
   clarificationResponses?: Record<string,string>;
   display: { legacyLabel: string; legacyScore: number | null; marketEvidence: string; primaryCount: number; activeAge: number | null; soldMedian: number | null };
 };
@@ -30,10 +31,10 @@ export function replayReview(input: ReviewInput) {
   const {market, legacyMarket, decision, display}=input;
   const legacySummary=calculateCompSummary({...legacyMarket, comps:market.comps, assumptions:market.assumptions, trace:r=>primaryTrace.push(r)});
   const legacy=calculateValuation(decision.valuation,market.assumptions);
-  const review=acquisitionReview(market,decision,legacy,display.legacyScore,input.timing??{activeAge:display.activeAge,soldMedian:display.soldMedian},r=>marketTrace.push(r));
+  const review=acquisitionReview(market,decision,legacy,display.legacyScore,input.timing??{activeAge:display.activeAge,soldMedian:display.soldMedian},r=>marketTrace.push(r),{context:input.clarificationContext,responses:input.clarificationMode==="applied-v1"?input.clarificationResponses:undefined});
   const {marketV2}=review;
   return {legacySummary, legacy, ...review,
-    clarifications:buildClarifications(market,marketV2,decision,input.clarificationContext),
+    clarifications:review.questions,
     primaryTrace, marketTrace, mileage:market.comps.map(comp=>({id:comp.id,...calculateMileageAdjustment({comp,targetMileage:market.mileage,assumptions:market.assumptions})}))};
 }
 export function createReviewSnapshot(input: ReviewInput, displayedLegacy: ValuationOutput) {

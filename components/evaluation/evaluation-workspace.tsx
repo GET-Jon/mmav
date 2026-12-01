@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { MarketClarification } from "@/components/evaluation/market-clarification";
+import type { ClarificationResponses } from "@/lib/decision-engine/clarifications";
 import { acquisitionReview } from "@/lib/decision-engine/acquisition-review";
 import type { EngineInput } from "@/lib/decision-engine/v2";
 import type { MarketInput } from "@/lib/decision-engine/market-v2";
@@ -691,6 +693,7 @@ type ConditionReviewStatus =
   | "unknown";
 
 type SavedEvaluationPayload = {
+  shadowClarification?: {scope:string;values:ClarificationResponses};
   evaluationUsageId?: string;
   vin?: string;
   auctionSite?: string;
@@ -777,6 +780,7 @@ export function EvaluationWorkspace({
   userEmail?: string | null;
 }) {
   const draftStorageKey = evaluationDraftStorageKeyForUser(userId);
+  const [shadowAnswers,setShadowAnswers]=useState<{scope:string;values:ClarificationResponses}>(()=>initialSavedPayload?.shadowClarification??{scope:"",values:{}});
   const [evaluation, setEvaluation] = useState<ValuationInput>(
     initialSavedPayload?.evaluation || initialEvaluation,
   );
@@ -4116,7 +4120,8 @@ export function EvaluationWorkspace({
           auctionEndsAt: null,
           ...(process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? {
             shadowDecisionV2: acquisitionReview(engineReviewMarket,engineReviewInput,valuation,
-              hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming).snapshot,
+              hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,undefined,{context:engineReviewContext,responses:engineReviewResponses}).snapshot,
+            shadowClarification:{scope:engineReviewScope,values:engineReviewResponses},
             shadowLegacyVerdict: lotLogicLabel,
           } : {}),
           assumptionsSnapshot: activeAssumptions,
@@ -4147,6 +4152,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
+    setShadowAnswers({scope:"",values:{}});
     refinementErrorRef.current = null;
     pendingRefinementRef.current = null;
     setRefinementTracking(false);
@@ -5285,6 +5291,14 @@ export function EvaluationWorkspace({
                   searching: evaluationRunning || marketCheckLoading,
                   minimumProfit: activeAssumptions.bidSettings.minimumTargetProfit,};
   const engineReviewTiming = {activeAge:liquidityActiveDays||null,soldMedian:liquiditySoldMedian||null,historicalSoldCount:liquiditySampleSize||null,source:liquidity?.source};
+
+  const engineReviewContext={reportedFuel:decodedVehicle?.fuelType};
+  const engineReviewBase=process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW==="1"&&(activeStage==="market"||activeStage==="verdict")&&!compSearchImproving?
+    acquisitionReview(engineReviewMarket,engineReviewInput,valuation,hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,undefined,{context:engineReviewContext}):null;
+  const engineReviewScope=JSON.stringify([vin,engineReviewMarket.make,engineReviewMarket.model,engineReviewMarket.year,engineReviewMarket.mileage,engineReviewMarket.trim,engineReviewMarket.fuel,engineReviewMarket.drive,engineReviewInput.condition.status,engineReviewBase?.questions.map(q=>[q.id,q.options.map(o=>o.value)])]);
+  const engineReviewResponses=shadowAnswers.scope===engineReviewScope?shadowAnswers.values:{};
+  const engineReviewRefined=engineReviewBase&&Object.keys(engineReviewResponses).length?
+    acquisitionReview(engineReviewMarket,engineReviewInput,valuation,hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,undefined,{context:engineReviewContext,responses:engineReviewResponses}):engineReviewBase;
 
   const liquidityInterpretation = (() => {
     if (!liquiditySoldMedian) {
@@ -8080,6 +8094,8 @@ export function EvaluationWorkspace({
             </div>
           )}
 
+          {activeStage==="market"&&engineReviewBase&&engineReviewRefined&&<MarketClarification questions={engineReviewBase.questions} responses={engineReviewResponses} onAnswer={(id,value)=>{const values={...engineReviewResponses};if(value)values[id]=value;else delete values[id];setShadowAnswers({scope:engineReviewScope,values});}} applied={engineReviewRefined.clarificationApplied} retail={engineReviewRefined.snapshot.retail} ceiling={engineReviewRefined.snapshot.decision.expectedCeiling}/>}
+
           {activeStage === "market" && (comps.length > 0 || needsCompSearch) ? (
             <section ref={compSectionRef} className="mt-4 scroll-mt-4" aria-busy={compSearchImproving || marketCheckLoading}>
               {(compSearchImproving || marketCheckLoading) ? (
@@ -8204,7 +8220,8 @@ export function EvaluationWorkspace({
                 <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
                   marketInput={engineReviewMarket}
                   timing={engineReviewTiming}
-                  clarificationContext={{reportedFuel:decodedVehicle?.fuelType}}
+                  clarificationContext={engineReviewContext}
+                  responses={engineReviewResponses}
                   legacyMarketInput={{
                     targetMileage,
                     targetYear: Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0) || null,
