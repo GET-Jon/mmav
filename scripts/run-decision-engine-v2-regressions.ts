@@ -16,7 +16,7 @@ assert.equal(normal.conditional,false);
 const unknown=run({condition:{...base.condition,status:"unknown",reviewed:false}});
 assert.equal(unknown.opportunity,"Resilient");
 assert.equal(unknown.conditional,true);
-assert.match(unknown.verdict,/Promising/);
+assert.match(unknown.verdict,/Worth investigating/);
 assert.ok(unknown.adverseCeiling!<normal.adverseCeiling!);
 const weak=run({market:{...base.market,count:2,confidence:"Low"}});
 assert.equal(weak.confidence,"Low");

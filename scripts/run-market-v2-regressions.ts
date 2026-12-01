@@ -21,7 +21,7 @@ assert.ok(mixed.low!<=mixed.retail!*.85+100,"Broad disagreement must retain down
 const deal:EngineInput={valuation:{currentBid:1000,targetResaleUsed:0,targetProfit:0,totalRiskPoints:0,costs:{auctionFee:300,transport:200,recon:0,detailAdmin:300,generalRiskReserve:0,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},market:{count:0,confidence:"None"},condition:{status:"clear",reviewed:true,materialRisk:false,riskGrade:"Low"},dealerFit:90};
 const highRisk=evaluateV2(withMarketEstimate(deal,mixed));
 assert.ok(highRisk.conditional,"High broader variability must not receive an unconditional pursuit verdict");
-assert.equal(highRisk.verdict,"Promising — verify market variability");
+assert.equal(highRisk.verdict,"Worth investigating — verify market variability");
 assert.ok(highRisk.nextActions.some(a=>a.includes("broad market price disagreement")));
 assert.equal(evaluateV2(withMarketEstimate(deal,run(close))).verdict,"Worth pursuing");
 assert.equal(run(close.slice(0,2)).confidence,"Low");
