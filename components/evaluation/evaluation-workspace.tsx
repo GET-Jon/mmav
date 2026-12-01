@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { acquisitionReview } from "@/lib/decision-engine/acquisition-review";
+import type { EngineInput } from "@/lib/decision-engine/v2";
+import type { MarketInput } from "@/lib/decision-engine/market-v2";
 import { EngineComparison } from "@/components/evaluation/engine-comparison";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { defaultDealSources, dealSourceForValue, type DealSourceProfile } from "@/lib/deal-source-profiles";
@@ -4111,6 +4114,11 @@ export function EvaluationWorkspace({
           notes,
           auctionUrl: "",
           auctionEndsAt: null,
+          ...(process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? {
+            shadowDecisionV2: acquisitionReview(engineReviewMarket,engineReviewInput,valuation,
+              hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming).snapshot,
+            shadowLegacyVerdict: lotLogicLabel,
+          } : {}),
           assumptionsSnapshot: activeAssumptions,
         }),
       });
@@ -5259,6 +5267,24 @@ export function EvaluationWorkspace({
     if (reference <= 110) return "Slow";
     return "Very Slow";
   })();
+
+  // The preview evaluator and saved shadow snapshot consume identical inputs.
+  const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
+                    fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
+                    trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions};
+  const engineReviewInput: EngineInput = {
+                  valuation: valuationInput,
+                  market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
+                    low: compSummary.lowAdjusted, high: compSummary.highAdjusted, median: compSummary.medianAdjusted,
+                    provisional: provisionalFallbackPricing, manualOverride: Boolean(finalTargetOverride && finalTargetOverride > 0) },
+                  condition: { status: conditionReviewStatus === "no_material_issues" ? "clear" : conditionReviewStatus,
+                    reviewed: conditionReviewComplete, materialRisk: hasMaterialConditionRisk, riskGrade: valuation.riskGrade,
+                    lowCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostLow : undefined,
+                    highCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostHigh : undefined },
+                  dealerFit: dealerFitResult.score,
+                  searching: evaluationRunning || marketCheckLoading,
+                  minimumProfit: activeAssumptions.bidSettings.minimumTargetProfit,};
+  const engineReviewTiming = {activeAge:liquidityActiveDays||null,soldMedian:liquiditySoldMedian||null,historicalSoldCount:liquiditySampleSize||null,source:liquidity?.source};
 
   const liquidityInterpretation = (() => {
     if (!liquiditySoldMedian) {
@@ -8176,9 +8202,8 @@ export function EvaluationWorkspace({
             <>
               {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
                 <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
-                  marketInput={{comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
-                    fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
-                    trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions}}
+                  marketInput={engineReviewMarket}
+                  timing={engineReviewTiming}
                   clarificationContext={{reportedFuel:decodedVehicle?.fuelType}}
                   legacyMarketInput={{
                     targetMileage,
@@ -8191,19 +8216,7 @@ export function EvaluationWorkspace({
                   primaryCount={compSummary.primaryCompCount ?? 0}
                   activeAge={liquidityActiveDays || null}
                   soldMedian={liquiditySoldMedian || null}
-                  input={{
-                  valuation: valuationInput,
-                  market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
-                    low: compSummary.lowAdjusted, high: compSummary.highAdjusted, median: compSummary.medianAdjusted,
-                    provisional: provisionalFallbackPricing, manualOverride: Boolean(finalTargetOverride && finalTargetOverride > 0) },
-                  condition: { status: conditionReviewStatus === "no_material_issues" ? "clear" : conditionReviewStatus,
-                    reviewed: conditionReviewComplete, materialRisk: hasMaterialConditionRisk, riskGrade: valuation.riskGrade,
-                    lowCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostLow : undefined,
-                    highCost: conditionAnalysisApplied ? conditionAnalysis?.estimatedCostHigh : undefined },
-                  dealerFit: dealerFitResult.score,
-                  searching: evaluationRunning || marketCheckLoading,
-                  minimumProfit: activeAssumptions.bidSettings.minimumTargetProfit,
-                }} />
+                  input={engineReviewInput} />
               )}
               {compSummary.includedCount === 0 ? (
                 <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-950" role="status">

@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { buildClarifications, type ClarificationContext } from "@/lib/decision-engine/clarifications";
 import { createReviewSnapshot, type ReviewInput } from "@/lib/decision-engine/review-snapshot";
-import { estimateMarket, withMarketEstimate, type MarketInput } from "@/lib/decision-engine/market-v2";
+import { type MarketInput } from "@/lib/decision-engine/market-v2";
 import type { EngineInput } from "@/lib/decision-engine/v2";
-import { compareEconomics } from "@/lib/decision-engine/comparison";
+import { acquisitionReview } from "@/lib/decision-engine/acquisition-review";
+import type { TimingEvidence } from "@/lib/decision-engine/marketability";
 import type { ValuationOutput } from "@/types/evaluation";
 
 const money = (n: number | null) => n === null || !Number.isFinite(n) ? "—" : n.toLocaleString("en-US", {style:"currency",currency:"USD",maximumFractionDigits:0});
@@ -21,11 +22,13 @@ function difference(r:Row) {
   }
   return "Different";
 }
-export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketInput,legacyMarketInput,clarificationContext}: {
+export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketInput,legacyMarketInput,clarificationContext,timing}: {
+  timing?:TimingEvidence;
   input:EngineInput;legacy:ValuationOutput;legacyLabel:string;legacyScore:number|null;
   clarificationContext?:ClarificationContext;marketInput:MarketInput;legacyMarketInput:ReviewInput["legacyMarket"];marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
 }) {
-  const marketV2=estimateMarket(marketInput);
+  const review=acquisitionReview(marketInput,input,legacy,legacyScore,timing??{activeAge,soldMedian});
+  const {marketV2,marketability}=review;
   const d=marketV2.diagnostics;
   const pct=(n:number|null)=>n===null?"—":Math.round(n*100)+"%";
   const questions=buildClarifications(marketInput,marketV2,input,clarificationContext);
@@ -34,9 +37,9 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
   const responses=answers.scope===scope?answers.values:{};
   const answer=(id:string,value:string)=>setAnswers({scope,values:{...responses,[id]:value}});
   const unanswered=questions.find(q=>!responses[q.id]);
-  const {result:v2,expected,allIn,profit,comparableScore,policyScore}=compareEconomics(withMarketEstimate(input,marketV2),legacy,legacyScore);
+  const {result:v2,expected,allIn,profit,comparableScore,policyScore}=review.comparison;
   function downloadReview() {
-    const snapshot=createReviewSnapshot({market:marketInput,legacyMarket:legacyMarketInput,decision:input,clarificationContext,clarificationResponses:responses,
+    const snapshot=createReviewSnapshot({market:marketInput,legacyMarket:legacyMarketInput,decision:input,timing,clarificationContext,clarificationResponses:responses,
       display:{legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian}},legacy);
     const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:"application/json"}));
     const a=document.createElement("a");a.href=url;a.download="lot-logic-engine-review.json";document.body.appendChild(a);a.click();a.remove();
@@ -64,7 +67,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
   ];
   return <aside className="mt-4 border-2 border-dashed border-violet-500 bg-violet-50 p-4 text-sm text-slate-950" data-testid="engine-comparison">
     <h2 className="font-black">DEVELOPMENT ONLY — Lot Logic 1.0 vs 2.0</h2>
-    <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental and read-only. Shared rows are not independent tests. The current evaluator and saved decision remain authoritative.</p>
+    <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental. The preview can save a separate versioned 2.0 snapshot for pipeline comparison; the current evaluator and 1.0 saved decision remain authoritative.</p>
     <button type="button" disabled={input.searching} onClick={downloadReview} className="mt-2 rounded border border-violet-400 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Download benchmark snapshot (JSON)</button>
     <p className="mt-1 text-xs">Frozen inputs, both engine outputs and qualification traces. Includes listing VINs and your evaluation economics; keep private.</p>
     <section className="mt-3 border border-violet-300 bg-white p-3" aria-label="Material information clarification">
@@ -93,7 +96,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
         </tr>)}</tbody>
       </table>
     </div>
-    <p className="mt-2 text-xs">1.0 persisted decision field: <strong>{legacy.decision}</strong> (distinct from evaluator wording). 2.0 is never persisted. “—” means unavailable, not zero.</p>
+    <p className="mt-2 text-xs">1.0 persisted decision field: <strong>{legacy.decision}</strong> (distinct from evaluator wording). 2.0 is saved separately only in the review environment. “—” means unavailable, not zero.</p>
     <div className="mt-4 border border-violet-300 bg-white p-3">
       <h3 className="font-bold">2.0 market evidence — independent weighted asking-price estimate</h3>
       <p>Retail: <strong>{money(marketV2.retail)}</strong> · Illustrative range: {money(marketV2.low)}–{money(marketV2.high)} · Evidence: {marketV2.confidence}</p>
@@ -114,6 +117,13 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
       <details className="mt-2"><summary className="cursor-pointer">Inspect pricing influence by listing</summary>
         {marketV2.peers.map(p=><p key={p.id} className="text-xs">{p.label} · {p.classification} · {money(p.price)} subject-equivalent asking price · {Math.round(p.weight/marketV2.peers.reduce((s,q)=>s+q.weight,0)*100)}% weight · {p.notes.join("; ")}</p>)}
       </details>
+    </div>
+    <div className="mt-4 border border-violet-300 bg-white p-3">
+      <h3 className="font-bold">2.0 marketability — {marketability.label}</h3>
+      <p>{marketability.activeMedian===null?"No sufficiently sampled qualified listing age":`Median active age: ${marketability.activeMedian} days · ${marketability.activeCount} unique listings · ${marketability.cohort}`}</p>
+      {marketability.broadActiveAverage!==null&&<p className="text-xs">Broader search average age: {marketability.broadActiveAverage} days (context only, not a sell-through estimate).</p>}
+      <p>Historical provider timing: {marketability.historicalTypicalDays===null?"Unavailable / insufficient":`${marketability.historicalTypicalDays} days · ${marketability.historicalCount} observations`}</p>
+      <p className="text-xs">{marketability.caution}</p>
     </div>
     <div className="mt-4 border border-violet-300 bg-white p-3">
       <h3 className="font-bold">2.0 only — downside resilience &amp; decision guidance</h3>

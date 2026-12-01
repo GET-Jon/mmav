@@ -1,5 +1,6 @@
 "use client";
 
+import type { AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { DealStatusSelect } from "@/components/deals/deal-status-select";
@@ -19,6 +20,8 @@ type SavedEvaluation = {
   stretch_bid: number | null;
   expected_gross_profit: number | null;
   decision: string | null;
+  shadow_review?: AcquisitionSnapshot | null;
+  shadow_legacy_verdict?: string | null;
   risk_grade: string | null;
   auction_site?: string | null;
   created_by?: string | null;
@@ -379,6 +382,13 @@ export function DealsPipelineTable({
                   >
                     {evaluation.decision || "—"}
                   </span>
+                  {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (evaluation.shadow_review ? <div className="mt-1 max-w-[250px] whitespace-normal text-xs text-violet-800">
+                    <strong>2.0 saved: {evaluation.shadow_review.decision.verdict}</strong>
+                    <p>Retail {money(evaluation.shadow_review.retail)} · profit {money(evaluation.shadow_review.profit)}</p>
+                    <p>Max buy {money(evaluation.shadow_review.decision.expectedCeiling)} · conservative {money(evaluation.shadow_review.decision.adverseCeiling)}</p>
+                    <p>1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
+                  </div> : <p className="mt-1 text-xs text-slate-500">2.0: no saved review</p>)}
+
                 </td>
               </tr>
             ))}
