@@ -5,6 +5,7 @@ import { calculateMileageAdjustment } from "../comps";
 import { canonicalDrivetrain, canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
+import { resolvePricingConfiguration } from "./configuration-resolution";
 import { observedTrimCohorts } from "./observed-trim-cohorts";
 import type { EngineInput, Evidence } from "./v2";
 
@@ -35,19 +36,35 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const excluded=new Set(input.comps.filter(c=>c.dealerDecision==="exclude").map(key));
   const unique=new Map<string,{peer:Peer;selected:boolean;observation:AdjustmentObservation}>();
   const generation=resolveVehicleGeneration({make:input.make,model:input.model,year:input.year,trim:input.trim});
-  const targetTrim=exactTrim(input.trim);
+  const targetConfig=resolvePricingConfiguration({make:input.make,model:input.model,year:input.year,drive:input.drive,trim:input.trim});
+  const targetTrim=exactTrim(targetConfig.trim);
+  if(targetConfig.notes.length)result.reasons.push(...targetConfig.notes.map(n=>n+" Source: "+targetConfig.source));
   let rejected=0;
   for(const c of input.comps){
-    const identity=c.equivalenceTier;
+    let identity=c.equivalenceTier;
     const yearGap=Math.abs(c.year-input.year);
     const details=c.marketCheckDetails;
     const targetFuel=canonicalFuelType(input.fuel);
     const fuel=canonicalFuelType(details?.fuelType);
-    const targetDrive=canonicalDrivetrain(input.drive), drive=canonicalDrivetrain(details?.drivetrain);
+    const candidateConfig=resolvePricingConfiguration({make:input.make,model:c.model,year:c.year,drive:details?.drivetrain,trim:c.trim});
+    // Only apply candidate rules when the subject is in the same documented model scope.
+    const scoped=targetConfig.documented&&candidateConfig.documented;
+    const candidateTrim=scoped?candidateConfig.trim:c.trim;
+    const targetDrive=targetConfig.drive, drive=scoped?candidateConfig.drive:canonicalDrivetrain(details?.drivetrain);
+    const resolvedNotes=scoped?[...targetConfig.notes,...candidateConfig.notes]:[];
+    const trimMatch=!!targetTrim&&exactTrim(candidateTrim)===targetTrim;
+    // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
+    // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
+    if(scoped&&identity==="near"&&trimMatch&&targetDrive==="fwd"&&drive==="fwd"&&
+      c.equivalenceReasons?.length===1&&/^drivetrain specificity incomplete: (2wd vs fwd|fwd vs 2wd)$/i.test(c.equivalenceReasons[0])&&
+      (canonicalDrivetrain(input.drive)==="2wd"||canonicalDrivetrain(details?.drivetrain)==="2wd")){
+      identity="direct";
+      resolvedNotes.push("Near identity upgraded: the only reported difference was resolved by documented drivetrain configuration.");
+    }
     const driveRelation=compareDrivetrain(targetDrive,drive);
     const driveConflict=driveRelation==="conflict";
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.
-    const normalized={targetFuel,fuel,targetDrive,drive,targetTrim,trim:exactTrim(c.trim)};
+    const normalized={targetFuel,fuel,targetDrive,drive,targetTrim,trim:exactTrim(candidateTrim)};
     const reasons=[
       generation&&(c.year<generation.startYear||c.year>generation.endYear)&&"generation_mismatch",
       excluded.has(key(c))&&"dealer_excluded",
@@ -65,16 +82,17 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     if(m.reliability==="low"||!Number.isFinite(m.appliedAdjustment)){trace?.({id:c.id,stage:"rejected",reasons:["unreliable_mileage_adjustment"],normalized});rejected++;continue;}
     const price=c.askingPrice+m.appliedAdjustment;
     if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
-    const missingTrim=!input.trim?.trim()||!c.trim?.trim()||/[/]|\bunknown\b/i.test(input.trim||"")||/\bunknown\b/i.test(c.trim||"");
+    const missingTrim=!targetConfig.trim?.trim()||!candidateTrim?.trim()||/[/]|\bunknown\b/i.test(targetConfig.trim||"")||/\bunknown\b/i.test(candidateTrim||"");
     const missingConfig=(!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim);
-    const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(c.trim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
+    const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(candidateTrim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
-      ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]),
-      ...(yearGap!==0?["year_not_exact"]:[]), ...(exactTrim(c.trim)!==targetTrim?["trim_not_exact"]:[]),
+      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]),
+      ...(yearGap!==0?["year_not_exact"]:[]), ...(exactTrim(candidateTrim)!==targetTrim?["trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),
     ]});
     const notes=[identity==="direct"?"Direct identity":"Related trim/configuration",yearGap===0?"Same year":yearGap+" model year(s) away"];
+    notes.push(...resolvedNotes);
     if(missingConfig)notes.push("Configuration not fully verified");
     if(m.capped)notes.push("Mileage correction capped");
     if(!c.included)notes.push("Additional eligible candidate");
@@ -86,7 +104,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const peer:Peer={id:c.id,label:[c.year,c.model,c.trim].filter(Boolean).join(" "),price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes,adjustments:[],classification:close?"Direct":"Directional"};
     const region=c.region||[details?.city,details?.state].filter(Boolean).join(", ")||"";
     const configuration=[details?.bodyType,details?.engine,details?.transmission,details?.cylinders].map(v=>String(v||"").trim().toLowerCase()).join("|");
-    const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(c.trim),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(c.trim)&&!/^\d+$/.test(exactTrim(c.trim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
+    const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(candidateTrim),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(candidateTrim)&&!/^\d+$/.test(exactTrim(candidateTrim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
     const old=unique.get(key(c));
     if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price)){
       if(old)trace?.({id:old.peer.id,stage:"duplicate_removed",reasons:["higher_weight_duplicate_retained"]});

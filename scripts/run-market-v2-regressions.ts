@@ -88,3 +88,27 @@ assert.equal(run(generic,{trim:"XLT"}).rangeDiagnostics?.trimLow,null);
 assert.equal(run(generic.filter(c=>c.trim==="XLT"),{trim:"F Series"}).rangeDiagnostics?.trimLow,null);
 assert.equal(run(generic.map(c=>c.trim==="Limited"?{...c,dealerDecision:"exclude"}:c),{trim:"F Series"}).rangeDiagnostics?.trimCohortCount,2);
 assert.deepEqual(run([...generic].reverse(),{trim:"F Series"}),unknown);
+
+// Documented 2019 CR-V configurations: support core EX-L and FWD while preserving unknown equipment.
+const honda={make:"Honda",model:"CR-V",year:2019,trim:"EX-L/EX-L Navi",drive:"2WD"};
+const hondaComp=(id:string,patch:Partial<MarketComp>={})=>comp(id,{model:"Honda CR-V",trim:"EX-L",equivalenceTier:"near",equivalenceReasons:["drivetrain specificity incomplete: 2wd vs fwd"],...patch});
+const hc=hondaComp("crv");
+const inferred=run([hc],honda);
+assert.equal(inferred.closeCount,1);
+assert.ok(inferred.peers[0].notes.some(n=>n.includes("FWD inferred")));
+assert.ok(inferred.reasons.some(n=>n.includes("navigation equipment remains unverified")));
+assert.equal(hc.equivalenceTier,"near");
+assert.equal(run([hc],{...honda,year:2018}).closeCount,0);
+assert.equal(run([hc],{...honda,make:"Other"}).closeCount,0);
+assert.equal(run([hc],{...honda,trim:"EX-L/Touring"}).closeCount,0);
+assert.equal(run([hc],{...honda,drive:"FWD/AWD"}).closeCount,0);
+assert.equal(run([hondaComp("awd",{marketCheckDetails:{fuelType:"Gasoline",drivetrain:"AWD"}})],honda).count,0);
+assert.equal(run([hondaComp("wrong-trim",{trim:"Touring"})],honda).closeCount,0);
+assert.equal(run([hondaComp("unknown-reason",{equivalenceReasons:[]})],honda).closeCount,0);
+assert.equal(run([hondaComp("other-reason",{equivalenceReasons:["drivetrain specificity incomplete: 2wd vs fwd","engine family differs"]})],honda).count,0);
+assert.equal(run([hondaComp("excluded",{dealerDecision:"exclude"})],honda).count,0);
+assert.equal(run([hondaComp("supporting",{equivalenceTier:"supporting"})],honda).count,0);
+assert.equal(run([hondaComp("wrong-model",{model:"Honda Civic"})],honda).closeCount,0);
+assert.equal(run([hondaComp("ineligible",{included:false,autoIncludeEligible:false})],honda).count,0);
+assert.equal(run([hondaComp("far",{mileage:120000})],honda).closeCount,0);
+console.log("Documented configuration resolution safeguards passed.");
