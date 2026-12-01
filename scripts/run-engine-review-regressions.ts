@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { buildClarifications } from "../lib/decision-engine/clarifications";
 import { readFileSync } from "node:fs";
 import { defaultAssumptions } from "../lib/assumptions";
 import { calculateCompSummary } from "../lib/comps";
@@ -49,6 +50,34 @@ assert.equal(partial.marketV2.count,4);
 assert.ok(partial.primaryTrace.every(t=>t.unverified));
 assert.ok(partial.marketTrace.every(t=>t.reasons.includes("configuration_unverified")));
 
+// Clarification is advisory; questions require supported decision impact.
+const variants=[...Array.from({length:4},(_,i)=>comp("xl-"+i,{trim:"XL",askingPrice:22000,equivalenceTier:"near"})),
+  ...Array.from({length:4},(_,i)=>comp("lariat-"+i,{trim:"Lariat",askingPrice:33000,equivalenceTier:"near"}))];
+const generic={...input.market,trim:"F-Series",comps:variants};
+const before=JSON.stringify(generic);
+const questions=buildClarifications(generic,estimateMarket(generic),input.decision);
+const trimQuestion=questions.find(q=>q.id==="trim");
+assert.ok(trimQuestion&&trimQuestion.materiality!>=1000);
+assert.ok(trimQuestion.options.some(o=>o.value==="unknown"));
+assert.ok(trimQuestion.options.some(o=>o.value==="other"));
+assert.equal(JSON.stringify(generic),before);
+const confirmed={...generic,trim:"XL"};
+assert.ok(!buildClarifications(confirmed,estimateMarket(confirmed),input.decision).some(q=>q.id==="trim"));
+const similar={...generic,comps:variants.map(c=>({...c,askingPrice:22000}))};
+assert.ok(!buildClarifications(similar,estimateMarket(similar),input.decision).some(q=>q.id==="trim"));
+const single={...generic,comps:variants.slice(0,4)};
+assert.ok(!buildClarifications(single,estimateMarket(single),input.decision).some(q=>q.id==="trim"));
+assert.ok(!buildClarifications(generic,estimateMarket(generic),{...input.decision,market:{...input.decision.market,manualOverride:true}}).some(q=>q.id==="trim"));
+assert.equal(buildClarifications(generic,estimateMarket(generic),{...input.decision,searching:true}).length,0);
+assert.equal(buildClarifications(generic,estimateMarket(generic),{...input.decision,valuation:{...input.decision.valuation,hasAvoidFlag:true}}).length,0);
+assert.equal(buildClarifications(generic,estimateMarket(generic),input.decision,{reportedFuel:"Hybrid"})[0].id,"fuel");
+assert.ok(!buildClarifications(generic,estimateMarket(generic),input.decision,{reportedFuel:"Gas"}).some(q=>q.id==="fuel"));
+assert.ok(questions.length<=2);
+const lowCost={...input.decision,valuation:{...input.decision.valuation,currentBid:10000},condition:{...input.decision.condition,status:"unknown" as const,reviewed:false}};
+const unknownCondition=buildClarifications(input.market,estimateMarket(input.market),lowCost).find(q=>q.id==="condition");
+assert.ok(unknownCondition&&unknownCondition.options.some(o=>o.value==="unknown"));
+assert.ok(!buildClarifications(input.market,estimateMarket(input.market),{...lowCost,valuation:{...lowCost.valuation,currentBid:99999}}).some(q=>q.id==="condition"));
+
 const original=JSON.stringify(input);
 const output=replayReview(input);
 assert.deepEqual(output.legacySummary,calculateCompSummary({...input.legacyMarket,comps,assumptions:defaultAssumptions}));
@@ -72,5 +101,5 @@ for(const file of process.argv.slice(2)){
  assert.equal(snapshot.schema,"lot-logic-engine-review/v1");
  const replay=JSON.parse(JSON.stringify(replayReview(snapshot.input)));
  const changes=JSON.stringify(replay)!==JSON.stringify(snapshot.output);
- console.log(JSON.stringify({file,changedFromCapture:changes,legacyRetail:replay.legacySummary.fastSaleTarget,v2Retail:replay.marketV2.retail,legacyPrimary:replay.legacySummary.primaryCompCount,v2Close:replay.marketV2.closeCount,legacyVerdict:snapshot.input.display.legacyLabel,v2Verdict:replay.comparison.result.verdict}));
+ console.log(JSON.stringify({file,changedFromCapture:changes,legacyRetail:replay.legacySummary.fastSaleTarget,v2Retail:replay.marketV2.retail,legacyPrimary:replay.legacySummary.primaryCompCount,v2Close:replay.marketV2.closeCount,legacyVerdict:snapshot.input.display.legacyLabel,v2Verdict:replay.comparison.result.verdict,clarifications:replay.clarifications.map((q:{id:string;materiality:number|null})=>({id:q.id,materiality:q.materiality}))}));
 }

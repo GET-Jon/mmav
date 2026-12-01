@@ -1,4 +1,5 @@
 /** Development-only, local download. No network, persistence or evaluator mutation. */
+import { buildClarifications, type ClarificationContext } from "./clarifications";
 import { calculateCompSummary, calculateMileageAdjustment } from "../comps";
 import type { PrimaryTrace } from "../comps-pricing-cohort";
 import { calculateValuation } from "../valuation";
@@ -13,6 +14,8 @@ export type ReviewInput = {
   market: MarketInput;
   legacyMarket: LegacyMarketInput;
   decision: EngineInput;
+  clarificationContext?: ClarificationContext;
+  clarificationResponses?: Record<string,string>;
   display: { legacyLabel: string; legacyScore: number | null; marketEvidence: string; primaryCount: number; activeAge: number | null; soldMedian: number | null };
 };
 function safeComp(c: MarketComp): MarketComp {
@@ -28,6 +31,7 @@ export function replayReview(input: ReviewInput) {
   const marketV2=estimateMarket(market,r=>marketTrace.push(r));
   const v2Input=withMarketEstimate(decision,marketV2);
   return {legacySummary, legacy, marketV2, v2Input, comparison:compareEconomics(v2Input,legacy,display.legacyScore),
+    clarifications:buildClarifications(market,marketV2,decision,input.clarificationContext),
     primaryTrace, marketTrace, mileage:market.comps.map(comp=>({id:comp.id,...calculateMileageAdjustment({comp,targetMileage:market.mileage,assumptions:market.assumptions})}))};
 }
 export function createReviewSnapshot(input: ReviewInput, displayedLegacy: ValuationOutput) {

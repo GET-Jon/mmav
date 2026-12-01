@@ -8179,6 +8179,7 @@ export function EvaluationWorkspace({
                   marketInput={{comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
                     trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions}}
+                  clarificationContext={{reportedFuel:decodedVehicle?.fuelType}}
                   legacyMarketInput={{
                     targetMileage,
                     targetYear: Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0) || null,
