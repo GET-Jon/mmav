@@ -5,6 +5,8 @@ import { calculateCompSummary } from "../lib/comps";
 import { estimateMarket } from "../lib/decision-engine/market-v2";
 import { createReviewSnapshot, replayReview, type ReviewInput } from "../lib/decision-engine/review-snapshot";
 import { calculateValuation } from "../lib/valuation";
+import { canonicalDrivetrain, compareDrivetrain } from "../lib/marketcheck/vehicle-identity";
+import { evaluateVehicleEquivalence } from "../lib/marketcheck/vehicle-equivalence";
 import type { MarketComp } from "../types/comps";
 
 const comp=(id:string, patch:Partial<MarketComp>={}):MarketComp=>({id,included:true,source:"MarketCheck/API",distance:10,year:2021,model:"Honda CR-V",trim:"EX-L",mileage:80000,askingPrice:24000,qualityScore:97,equivalenceTier:"direct",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"AWD",raw:{privatePayload:true},dealerPhone:"omit"},...patch});
@@ -15,6 +17,38 @@ const input:ReviewInput={
  decision:{valuation:{targetResaleUsed:23000,currentBid:15000,targetProfit:0,totalRiskPoints:0,costs:{auctionFee:700,transport:500,recon:1000,detailAdmin:350,generalRiskReserve:500,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},market:{count:6,confidence:"Low"},condition:{status:"clear",reviewed:true,materialRisk:false,riskGrade:"Low"}},
  display:{legacyLabel:"Review required",legacyScore:80,marketEvidence:"Low",primaryCount:3,activeAge:30,soldMedian:null},
 };
+// Reported traction labels must not create false conflicts or upgrade ambiguity.
+assert.equal(compareDrivetrain("4WD","AWD"),"compatible");
+assert.equal(compareDrivetrain("AWD","4WD"),"compatible");
+assert.equal(compareDrivetrain("quattro","all-wheel drive"),"exact");
+assert.equal(compareDrivetrain("4x2","FWD"),"partial");
+assert.equal(compareDrivetrain("2WD","RWD"),"partial");
+assert.equal(compareDrivetrain("2WD","2WD"),"partial");
+assert.equal(compareDrivetrain("FWD","RWD"),"conflict");
+assert.equal(compareDrivetrain("4WD","FWD"),"conflict");
+assert.equal(compareDrivetrain("AWD","2WD"),"conflict");
+assert.equal(compareDrivetrain("unknown","FWD"),"unknown");
+assert.equal(canonicalDrivetrain("FWD/AWD"),null);
+assert.equal(canonicalDrivetrain("FWD/RWD"),null);
+const identity={year:2021,make:"Honda",model:"CR-V",trim:"EX-L",fuelType:"Gasoline",drivetrain:"4WD"};
+const equivalent=(drive:string,fuel="Gasoline",target=identity)=>evaluateVehicleEquivalence({target,candidate:{...target,drivetrain:drive,fuelType:fuel}});
+assert.equal(equivalent("AWD").tier,"direct");
+assert.equal(equivalent("FWD").tier,"supporting");
+assert.equal(equivalent("AWD","Hybrid").tier,"reject");
+const broad={...identity,drivetrain:"2WD"};
+assert.equal(equivalent("FWD","Gasoline",broad).tier,"near");
+assert.ok(equivalent("FWD","Gasoline",broad).reasons.some(r=>r.includes("specificity incomplete")));
+assert.equal(equivalent("RWD","Gasoline",{...identity,drivetrain:"FWD"}).tier,"supporting");
+const four=Array.from({length:4},(_,i)=>comp("all-wheel-"+i));
+const compatible=replayReview({...input,market:{...input.market,comps:four,drive:"4WD"},legacyMarket:{...input.legacyMarket,targetDrivetrain:"4WD"}});
+assert.equal(compatible.legacySummary.primaryCompCount,4);
+assert.equal(compatible.marketV2.closeCount,4);
+const partial=replayReview({...input,market:{...input.market,comps:four.map(c=>({...c,marketCheckDetails:{...c.marketCheckDetails,drivetrain:"FWD"}})),drive:"2WD"},legacyMarket:{...input.legacyMarket,targetDrivetrain:"2WD"}});
+assert.equal(partial.marketV2.closeCount,0);
+assert.equal(partial.marketV2.count,4);
+assert.ok(partial.primaryTrace.every(t=>t.unverified));
+assert.ok(partial.marketTrace.every(t=>t.reasons.includes("configuration_unverified")));
+
 const original=JSON.stringify(input);
 const output=replayReview(input);
 assert.deepEqual(output.legacySummary,calculateCompSummary({...input.legacyMarket,comps,assumptions:defaultAssumptions}));

@@ -2,7 +2,7 @@
 import type { MarketComp } from "../../types/comps";
 import type { Assumptions } from "../../types/assumptions";
 import { calculateMileageAdjustment } from "../comps";
-import { canonicalDrivetrain, canonicalFuelType, canonicalTractionClass } from "../marketcheck/vehicle-identity";
+import { canonicalDrivetrain, canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
 import type { EngineInput, Evidence } from "./v2";
@@ -40,9 +40,8 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const targetFuel=canonicalFuelType(input.fuel);
     const fuel=canonicalFuelType(details?.fuelType);
     const targetDrive=canonicalDrivetrain(input.drive), drive=canonicalDrivetrain(details?.drivetrain);
-    const driveConflict=targetDrive&&drive&&targetDrive!==drive&&(
-      canonicalTractionClass(targetDrive)!==canonicalTractionClass(drive)||
-      (targetDrive!=="2wd"&&drive!=="2wd"&&canonicalTractionClass(drive)==="two-wheel"));
+    const driveRelation=compareDrivetrain(targetDrive,drive);
+    const driveConflict=driveRelation==="conflict";
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.
     const normalized={targetFuel,fuel,targetDrive,drive,targetTrim,trim:exactTrim(c.trim)};
     const reasons=[
@@ -63,7 +62,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const price=c.askingPrice+m.appliedAdjustment;
     if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
     const missingTrim=!input.trim?.trim()||!c.trim?.trim()||/[/]|\bunknown\b/i.test(input.trim||"")||/\bunknown\b/i.test(c.trim||"");
-    const missingConfig=(!targetFuel||!fuel||!targetDrive||!drive||!["awd","4wd","fwd","rwd"].includes(targetDrive)||!["awd","4wd","fwd","rwd"].includes(drive)||missingTrim);
+    const missingConfig=(!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim);
     const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(c.trim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
       ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]),

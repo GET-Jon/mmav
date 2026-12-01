@@ -4,7 +4,7 @@ import {
   dedicatedBmwMModel,
   canonicalFuelType,
   canonicalModelFamily,
-  canonicalTractionClass,
+  compareDrivetrain,
   canonicalTransmission,
   canonicalVehicleMake,
   canonicalVehicleVariant,
@@ -711,19 +711,15 @@ export function evaluateVehicleEquivalence({
 
   const targetDrive = canonicalDrivetrain(target.drivetrain);
   const candidateDrive = canonicalDrivetrain(candidate.drivetrain);
-  if (targetDrive && candidateDrive && targetDrive !== candidateDrive && tier !== "reject") {
-    const targetTraction = canonicalTractionClass(target.drivetrain);
-    const candidateTraction = canonicalTractionClass(candidate.drivetrain);
-
-    if (targetTraction !== candidateTraction) {
+  const driveRelation = compareDrivetrain(targetDrive, candidateDrive);
+  if (tier !== "reject") {
+    if (driveRelation === "conflict") {
       tier = "supporting";
       reasons.push(`drivetrain differs: ${targetDrive} vs ${candidateDrive}`);
-    } else if (targetTraction === "two-wheel") {
-      // FWD vs RWD can materially affect desirability/value. AWD vs 4WD is
-      // frequently only a source-taxonomy naming difference (quattro/xDrive,
-      // etc.), so equivalent all-wheel traction does not incur a penalty.
+    } else if (driveRelation === "partial" && targetDrive !== candidateDrive) {
+      // Compatible broad label, but not proof of the specific driven axle.
       tier = downgradeTier(tier);
-      reasons.push(`drivetrain differs: ${targetDrive} vs ${candidateDrive}`);
+      reasons.push(`drivetrain specificity incomplete: ${targetDrive} vs ${candidateDrive}`);
     }
   }
 

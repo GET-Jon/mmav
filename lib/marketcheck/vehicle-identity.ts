@@ -439,15 +439,19 @@ export function canonicalDrivetrain(value: unknown) {
   const text = normalizeVehicleText(value);
   if (!text) return null;
 
-  if (text.includes("4wd") || text.includes("4x4") || text.includes("four wheel")) {
-    return "4wd";
-  }
-  if (text.includes("awd") || text.includes("all wheel")) return "awd";
-  if (text.includes("fwd") || text.includes("front wheel")) return "fwd";
-  if (text.includes("rwd") || text.includes("rear wheel")) return "rwd";
-  if (text.includes("2wd") || text.includes("4x2") || text.includes("two wheel")) {
-    return "2wd";
-  }
+  // Preserve broad source labels rather than inferring a specific driven axle.
+  const four = /\b(?:4wd|4x4|4 wheel|four wheel)\b/.test(text);
+  const all = /\b(?:awd|all wheel|quattro|4matic|xdrive)\b/.test(text);
+  const front = /\b(?:fwd|front wheel|fronttrak)\b/.test(text);
+  const rear = /\b(?:rwd|rear wheel)\b/.test(text);
+  const two = /\b(?:2wd|4x2|2 wheel|two wheel)\b/.test(text);
+  // A source can return an option list rather than a confirmed configuration.
+  if ((four || all) && (front || rear || two) || front && rear) return null;
+  if (four) return "4wd";
+  if (all) return "awd";
+  if (front) return "fwd";
+  if (rear) return "rwd";
+  if (two) return "2wd";
 
   return text;
 }
@@ -458,6 +462,22 @@ export function canonicalTractionClass(value: unknown) {
   if (drive === "awd" || drive === "4wd") return "all-wheel";
   if (drive === "fwd" || drive === "rwd" || drive === "2wd") return "two-wheel";
   return drive;
+}
+
+/** A shared comparison of reported traction, not a claim of mechanical equivalence.
+ * A generic 2WD label cannot verify FWD or RWD; explicit axle differences remain conflicts.
+ * AWD/4WD are compatible source labels only after the separate vehicle identity gates pass.
+ */
+export type DrivetrainRelation = "exact" | "compatible" | "partial" | "conflict" | "unknown";
+export function compareDrivetrain(left: unknown, right: unknown): DrivetrainRelation {
+  const a = canonicalDrivetrain(left), b = canonicalDrivetrain(right);
+  const known = ["awd", "4wd", "fwd", "rwd", "2wd"];
+  if (!a || !b || !known.includes(a) || !known.includes(b)) return "unknown";
+  if (a === b) return a === "2wd" ? "partial" : "exact";
+  if (canonicalTractionClass(a) !== canonicalTractionClass(b)) return "conflict";
+  if (a === "2wd" || b === "2wd") return "partial";
+  if (canonicalTractionClass(a) === "two-wheel") return "conflict";
+  return "compatible";
 }
 
 export function canonicalFuelType(value: unknown) {
