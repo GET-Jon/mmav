@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { estimateMarket } from "@/lib/decision-engine/market-v2";
 import { EngineComparison } from "@/components/evaluation/engine-comparison";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { defaultDealSources, dealSourceForValue, type DealSourceProfile } from "@/lib/deal-source-profiles";
@@ -8177,9 +8176,15 @@ export function EvaluationWorkspace({
             <>
               {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
                 <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
-                  marketV2={estimateMarket({comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
+                  marketInput={{comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
-                    trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions})}
+                    trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions}}
+                  legacyMarketInput={{
+                    targetMileage,
+                    targetYear: Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0) || null,
+                    targetFuelType: vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType || null,
+                    targetDrivetrain: vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType || null,
+                  }}
                   legacyScore={hasEvaluationData && !needsCompSearch ? profitabilityScore : null}
                   marketEvidence={provisionalFallbackPricing ? "Provisional retail estimate" : compConfidenceDisplay}
                   primaryCount={compSummary.primaryCompCount ?? 0}

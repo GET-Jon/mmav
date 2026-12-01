@@ -1,4 +1,5 @@
-import { withMarketEstimate, type MarketEstimate } from "@/lib/decision-engine/market-v2";
+import { createReviewSnapshot, type ReviewInput } from "@/lib/decision-engine/review-snapshot";
+import { estimateMarket, withMarketEstimate, type MarketInput } from "@/lib/decision-engine/market-v2";
 import type { EngineInput } from "@/lib/decision-engine/v2";
 import { compareEconomics } from "@/lib/decision-engine/comparison";
 import type { ValuationOutput } from "@/types/evaluation";
@@ -18,11 +19,19 @@ function difference(r:Row) {
   }
   return "Different";
 }
-export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketV2}: {
+export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian,marketInput,legacyMarketInput}: {
   input:EngineInput;legacy:ValuationOutput;legacyLabel:string;legacyScore:number|null;
-  marketV2:MarketEstimate;marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
+  marketInput:MarketInput;legacyMarketInput:ReviewInput["legacyMarket"];marketEvidence:string;primaryCount:number;activeAge:number|null;soldMedian:number|null;
 }) {
+  const marketV2=estimateMarket(marketInput);
   const {result:v2,expected,allIn,profit,comparableScore,policyScore}=compareEconomics(withMarketEstimate(input,marketV2),legacy,legacyScore);
+  function downloadReview() {
+    const snapshot=createReviewSnapshot({market:marketInput,legacyMarket:legacyMarketInput,decision:input,
+      display:{legacyLabel,legacyScore,marketEvidence,primaryCount,activeAge,soldMedian}},legacy);
+    const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="lot-logic-engine-review.json";document.body.appendChild(a);a.click();a.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
   const priced=(input.market.count>0 || input.market.manualOverride) && input.valuation.targetResaleUsed>0 && !input.searching;
   const hasBid=input.valuation.currentBid>0;
   const fit=input.dealerFit??null;
@@ -46,6 +55,8 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
   return <aside className="mt-4 border-2 border-dashed border-violet-500 bg-violet-50 p-4 text-sm text-slate-950" data-testid="engine-comparison">
     <h2 className="font-black">DEVELOPMENT ONLY — Lot Logic 1.0 vs 2.0</h2>
     <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental and read-only. Shared rows are not independent tests. The current evaluator and saved decision remain authoritative.</p>
+    <button type="button" disabled={input.searching} onClick={downloadReview} className="mt-2 rounded border border-violet-400 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Download benchmark snapshot (JSON)</button>
+    <p className="mt-1 text-xs">Frozen inputs, both engine outputs and qualification traces. Includes listing VINs and your evaluation economics; keep private.</p>
     <div className="mt-3 overflow-x-auto">
       <table className="w-full min-w-[740px] border-collapse bg-white text-left text-xs">
         <thead><tr>{["Metric","1.0 — current","2.0 — shadow","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>

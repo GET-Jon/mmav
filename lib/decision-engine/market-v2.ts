@@ -24,7 +24,8 @@ function quantile(peers:Peer[],q:number) {
   }
   return sorted.at(-1)?.price??0;
 }
-export function estimateMarket(input:MarketInput):MarketEstimate {
+export type MarketTrace = { id:string; stage:string; reasons:string[]; normalized?: { targetFuel:string|null; fuel:string|null; targetDrive:string|null; drive:string|null; targetTrim:string; trim:string }; };
+export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void):MarketEstimate {
   const result:MarketEstimate={retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
   const excluded=new Set(input.comps.filter(c=>c.dealerDecision==="exclude").map(key));
@@ -43,20 +44,33 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
       canonicalTractionClass(targetDrive)!==canonicalTractionClass(drive)||
       (targetDrive!=="2wd"&&drive!=="2wd"&&canonicalTractionClass(drive)==="two-wheel"));
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.
-    if((generation&&(c.year<generation.startYear||c.year>generation.endYear))||excluded.has(key(c))||(!c.included&&c.autoIncludeEligible===false)||!["direct","near"].includes(identity||"")||
-      !Number.isFinite(c.qualityScore)||c.qualityScore<Math.max(60,input.assumptions.compSettings.minimumQualityScore)||
-      !positive(c.askingPrice)||!Number.isFinite(c.mileage)||c.mileage<0||!Number.isInteger(c.year)||yearGap>2||
-      (targetFuel&&fuel&&targetFuel!==fuel)||driveConflict||
-      (c.equivalenceReasons||[]).some(r=>/transmission differs|engine family differs|generation mismatch|material variant differs|body configuration differs|cab configuration differs/i.test(r))){
-      rejected++;continue;
-    }
+    const normalized={targetFuel,fuel,targetDrive,drive,targetTrim,trim:exactTrim(c.trim)};
+    const reasons=[
+      generation&&(c.year<generation.startYear||c.year>generation.endYear)&&"generation_mismatch",
+      excluded.has(key(c))&&"dealer_excluded",
+      (!c.included&&c.autoIncludeEligible===false)&&"not_auto_eligible",
+      !["direct","near"].includes(identity||"")&&"identity_not_direct_or_near",
+      (!Number.isFinite(c.qualityScore)||c.qualityScore<Math.max(60,input.assumptions.compSettings.minimumQualityScore))&&"quality_below_minimum",
+      (!positive(c.askingPrice)||!Number.isFinite(c.mileage)||c.mileage<0||!Number.isInteger(c.year))&&"invalid_price_mileage_or_year",
+      yearGap>2&&"year_gap_over_2",
+      (targetFuel&&fuel&&targetFuel!==fuel)&&"fuel_conflict",
+      driveConflict&&"drive_conflict",
+      (c.equivalenceReasons||[]).some(r=>/transmission differs|engine family differs|generation mismatch|material variant differs|body configuration differs|cab configuration differs/i.test(r))&&"material_identity_conflict",
+    ].filter((r):r is string=>typeof r==="string"&&r.length>0);
+    if(reasons.length){trace?.({id:c.id,stage:"rejected",reasons,normalized});rejected++;continue;}
     const m=calculateMileageAdjustment({comp:c,targetMileage:input.mileage,assumptions:input.assumptions});
-    if(m.reliability==="low"||!Number.isFinite(m.appliedAdjustment)){rejected++;continue;}
+    if(m.reliability==="low"||!Number.isFinite(m.appliedAdjustment)){trace?.({id:c.id,stage:"rejected",reasons:["unreliable_mileage_adjustment"],normalized});rejected++;continue;}
     const price=c.askingPrice+m.appliedAdjustment;
-    if(!positive(price)){rejected++;continue;}
+    if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
     const missingTrim=!input.trim?.trim()||!c.trim?.trim()||/[/]|\bunknown\b/i.test(input.trim||"")||/\bunknown\b/i.test(c.trim||"");
     const missingConfig=(!targetFuel||!fuel||!targetDrive||!drive||!["awd","4wd","fwd","rwd"].includes(targetDrive)||!["awd","4wd","fwd","rwd"].includes(drive)||missingTrim);
     const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(c.trim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
+    trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
+      ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]),
+      ...(yearGap!==0?["year_not_exact"]:[]), ...(exactTrim(c.trim)!==targetTrim?["trim_not_exact"]:[]),
+      ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
+      ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),
+    ]});
     const notes=[identity==="direct"?"Direct identity":"Related trim/configuration",yearGap===0?"Same year":yearGap+" model year(s) away"];
     if(missingConfig)notes.push("Configuration not fully verified");
     if(m.capped)notes.push("Mileage correction capped");
@@ -71,7 +85,10 @@ export function estimateMarket(input:MarketInput):MarketEstimate {
     const configuration=[details?.bodyType,details?.engine,details?.transmission,details?.cylinders].map(v=>String(v||"").trim().toLowerCase()).join("|");
     const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(c.trim),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(c.trim)&&!/^\d+$/.test(exactTrim(c.trim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
     const old=unique.get(key(c));
-    if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price))unique.set(key(c),{peer,selected:c.included,observation});
+    if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price)){
+      if(old)trace?.({id:old.peer.id,stage:"duplicate_removed",reasons:["higher_weight_duplicate_retained"]});
+      unique.set(key(c),{peer,selected:c.included,observation});
+    } else trace?.({id:c.id,stage:"duplicate_removed",reasons:["higher_weight_or_earlier_duplicate_retained"]});
   }
   const entries=[...unique.values()].sort((a,b)=>a.peer.id.localeCompare(b.peer.id));
   const observations=entries.map(e=>e.observation);
