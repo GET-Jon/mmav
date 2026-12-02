@@ -770,10 +770,10 @@ function deriveEvaluationStage(payload?: SavedEvaluationPayload | null): Evaluat
 }
 
 
-function VerdictMetricIcon({kind}:{kind:"cost"|"sale"|"profit"}){
-  const color=kind==="cost"?"text-slate-600":kind==="sale"?"text-blue-700":"text-emerald-700";
-  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`mx-auto mb-1 size-6 ${color}`}>
-    {kind==="cost"?<><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 7V5a2 2 0 0 1 2-2h12v3M16 12h5v4h-5a2 2 0 0 1 0-4Z"/></>:kind==="sale"?<><path d="M20 13 11 22 2 13V3h10l8 8a1.4 1.4 0 0 1 0 2Z"/><circle cx="7" cy="8" r="1.5"/></>:<><path d="m3 17 6-6 4 4 8-9M15 6h6v6"/><path d="M3 21h18"/></>}
+function VerdictMetricIcon({kind,compact=false}:{kind:"cost"|"sale"|"profit"|"evidence";compact?:boolean}){
+  const color=kind==="cost"?"text-slate-600":kind==="sale"?"text-blue-700":kind==="evidence"?"text-violet-700":"text-emerald-700";
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`${compact?"size-4 shrink-0":"mx-auto mb-1 size-6"} ${color}`}>
+    {kind==="cost"?<><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 7V5a2 2 0 0 1 2-2h12v3M16 12h5v4h-5a2 2 0 0 1 0-4Z"/></>:kind==="sale"?<><path d="M20 13 11 22 2 13V3h10l8 8a1.4 1.4 0 0 1 0 2Z"/><circle cx="7" cy="8" r="1.5"/></>:kind==="evidence"?<><path d="M4 19h16M6 15v-4m6 4V7m6 8V4"/><circle cx="6" cy="8" r=".5"/></>:<><path d="m3 17 6-6 4 4 8-9M15 6h6v6"/><path d="M3 21h18"/></>}
   </svg>;
 }
 
@@ -7954,7 +7954,7 @@ export function EvaluationWorkspace({
                       <div className="mt-1 text-lg font-black text-slate-300">—</div>
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white/70 p-3">
-                      <div className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-400">Expected Retail</div>
+                      <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-[0.08em] text-slate-500"><VerdictMetricIcon kind="sale" compact/>Expected Retail</div>
                       <div className="mt-1 text-lg font-black text-slate-300">—</div>
                     </div>
                   </div>
@@ -7997,12 +7997,12 @@ export function EvaluationWorkspace({
                     <>
                       <div className="grid grid-cols-2 gap-3">
                         <div className="rounded-xl bg-slate-50 p-3">
-                          <div className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-400">Expected Retail</div>
+                          <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-[0.08em] text-slate-500"><VerdictMetricIcon kind="sale" compact/>Expected Retail</div>
                           <div className="mt-1 text-xl font-black text-slate-950">{primaryReview ? primaryMoney(primaryReview.snapshot.retail) : finalTargetUsed > 0 ? money(finalTargetUsed) : "—"}</div>
                           {primaryReview && <div className="text-xs text-slate-500">Planning range: {rangeMoney(primaryDecision?.scenarios[2]?.resale)}–{rangeMoney(primaryDecision?.scenarios[0]?.resale)}</div>}
                         </div>
                         <div className="rounded-xl bg-slate-50 p-3">
-                          <div className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-400">Pricing evidence</div>
+                          <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-[0.08em] text-slate-500"><VerdictMetricIcon kind="evidence" compact/>Pricing evidence</div>
                           <div className="mt-1 text-lg font-black text-slate-950">{primaryMarket ? primaryMarket.confidence : compSummary.confidence === "High" ? "Strong" : compSummary.confidence === "Medium" ? "Moderate" : "Provisional"}</div>
                           <div className="mt-1 text-[10px] font-semibold text-slate-500">{primaryMarket ? `Price variability: ${primaryMarket.diagnostics?.variability ?? "Insufficient"}` : compSummary.confidence === "Low" ? "Closer pricing peers needed" : "Based on qualified price comparisons"}</div>
                         </div>
