@@ -53,14 +53,14 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
     {label:"Pricing evidence count",a:input.market.count,b:marketV2.count,kind:"text",note:"2.0 includes eligible additional candidates and removes duplicate vehicles."},
     {label:"Close pricing peers",a:primaryCount,b:marketV2.closeCount,kind:"text",note:"2.0 close peers require matching reported configuration, close mileage and uncapped adjustments."},
     {label:"Market pricing evidence",a:marketEvidence,b:marketV2.confidence,kind:"text",note:"2.0 independently assesses pricing evidence. Not overall decision confidence."},
-    {label:"Current active market age",a:activeAge,b:activeAge,kind:"days",shared:true,note:"Active listing age; not a prediction of time to sell."},
+    {label:"Current active market age",a:activeAge,b:marketability.activeMedian,kind:"days",note:"1.0 broader average vs 2.0 qualified median; not predictions of time to sell."},
     {label:"Recent sold median",a:soldMedian,b:soldMedian,kind:"days",shared:true,note:"Historical sold timing when available; otherwise unknown."},
     {label:"Vehicle risk grade",a:legacy.riskGrade,b:input.condition.riskGrade,kind:"text",shared:true,note:"Existing condition/risk assessment."},
     {label:"Evaluator verdict",a:legacyLabel,b:v2.verdict,kind:"text",note:"2.0 considers downside, missing information and dealer fit in its decision."},
   ];
   return <aside className="mt-4 border-2 border-dashed border-violet-500 bg-violet-50 p-4 text-sm text-slate-950" data-testid="engine-comparison">
     <h2 className="font-black">DEVELOPMENT ONLY — Lot Logic 1.0 vs 2.0</h2>
-    <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Experimental. The preview can save a separate versioned 2.0 snapshot for pipeline comparison; the current evaluator and 1.0 saved decision remain authoritative.</p>
+    <p className="mt-1 text-xs">Same vehicle and costs; 2.0 now independently estimates pricing from available candidates. Preview only: 2.0 drives the evaluator and pipeline display; legacy storage remains unchanged.</p>
     <button type="button" disabled={input.searching} onClick={downloadReview} className="mt-2 rounded border border-violet-400 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Download benchmark snapshot (JSON)</button>
     <p className="mt-1 text-xs">Frozen inputs, both engine outputs and qualification traces. Includes listing VINs and your evaluation economics; keep private.</p>
     {review.questions.length>0&&<section className="mt-3 border border-violet-300 bg-white p-3 text-xs">
@@ -72,7 +72,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
 
     <div className="mt-3 overflow-x-auto">
       <table className="w-full min-w-[740px] border-collapse bg-white text-left text-xs">
-        <thead><tr>{["Metric","1.0 — current","2.0 — shadow","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>
+        <thead><tr>{["Metric","1.0 — legacy","2.0 — primary preview","Difference (2.0 − 1.0)"].map(c=><th className="border border-violet-200 bg-violet-100 p-2" key={c}>{c}</th>)}</tr></thead>
         <tbody>{rows.map(r=><tr key={r.label} className={!r.shared&&r.a!==null&&r.b!==null&&r.a!==r.b?"bg-amber-50":""}>
           <th className="border border-violet-200 p-2">{r.label}</th><td className="border border-violet-200 p-2">{show(r.a,r.kind)}</td><td className="border border-violet-200 p-2">{show(r.b,r.kind)}</td><td className="border border-violet-200 p-2"><strong>{difference(r)}</strong><p className="mt-1 text-slate-600">{r.note}</p></td>
         </tr>)}</tbody>

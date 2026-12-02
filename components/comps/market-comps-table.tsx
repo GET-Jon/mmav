@@ -380,6 +380,7 @@ export function MarketCompsTable({
   onToggleIncluded,
   maxVisibleRows,
   primaryCompIds = [],
+  reviewPeers,
 }: {
   comps: MarketComp[];
   targetMileage: number;
@@ -388,6 +389,7 @@ export function MarketCompsTable({
   onToggleIncluded: (id: string) => void;
   maxVisibleRows?: number;
   primaryCompIds?: string[];
+  reviewPeers?: import("@/lib/decision-engine/market-v2").MarketEstimate["peers"];
 }) {
   const [sorting, setSorting] = useState<SortingState>([
     { id: "qualityScore", desc: true },
@@ -426,6 +428,7 @@ export function MarketCompsTable({
     }
   }
 
+  const reviewById = useMemo(()=>new Map(reviewPeers?.map(p=>[p.id,p])),[reviewPeers]);
   const primaryIds = useMemo(() => new Set(primaryCompIds), [primaryCompIds]);
 
   const columns = useMemo<ColumnDef<MarketComp>[]>(
@@ -438,7 +441,7 @@ export function MarketCompsTable({
           return (
             <input
               type="checkbox"
-              checked={row.original.included}
+              checked={reviewPeers ? reviewById.has(row.original.id) : row.original.included}
               title={
                 rejected
                   ? "Lot Logic rejected this match automatically. You can still include it as a dealer override; valuation confidence will be reduced."
@@ -488,11 +491,11 @@ export function MarketCompsTable({
               >
                 {tableRelationshipLabel(row.original)}
               </span>
-              {row.original.included && primaryIds.has(row.original.id) ? (
+              {(reviewPeers || row.original.included) && primaryIds.has(row.original.id) ? (
                 <span title="Close year and mileage, direct match, no capped mileage adjustment: used to set the primary price" className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-black text-emerald-800">
                   Primary pricing
                 </span>
-              ) : row.original.included && primaryCompIds.length > 0 ? (
+              ) : !reviewPeers && row.original.included && primaryCompIds.length > 0 ? (
                 <span title="Selected supporting-market context; not used to set primary price" className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold text-slate-600">
                   Market context
                 </span>
@@ -539,7 +542,7 @@ export function MarketCompsTable({
         id: "adjustedPrice",
         header: "Adjusted to Subject",
         accessorFn: (row) =>
-          calculateAdjustedCompPrice({ comp: row, targetMileage, assumptions }),
+          reviewPeers ? reviewById.get(row.id)?.price ?? 0 : calculateAdjustedCompPrice({ comp: row, targetMileage, assumptions }),
         cell: ({ row }) => {
           const mileage = calculateMileageAdjustment({
             comp: row.original,
@@ -549,7 +552,7 @@ export function MarketCompsTable({
           return (
             <div className="min-w-[100px]">
               <span className="whitespace-nowrap font-extrabold text-blue-700">
-                {formatMoney(
+                {reviewPeers ? (reviewById.has(row.original.id) ? formatMoney(reviewById.get(row.original.id)!.price) : "—") : formatMoney(
                   calculateAdjustedCompPrice({
                     comp: row.original,
                     targetMileage,
@@ -576,7 +579,8 @@ export function MarketCompsTable({
           const comp = row.original;
           const rejected = comp.equivalenceTier === "reject";
           const primary = primaryIds.has(comp.id);
-          const label = rejected
+          const peer = reviewById.get(comp.id);
+          const label = reviewPeers ? (peer?.close ? "Close pricing peer" : peer ? peer.classification : "Not used in valuation") : rejected
             ? "Not suitable"
             : primary
               ? "Strong pricing peer"
@@ -585,7 +589,7 @@ export function MarketCompsTable({
                 : comp.equivalenceTier === "near"
                   ? "Related configuration"
                   : "Market context";
-          const tone = rejected
+          const tone = reviewPeers ? (peer?.close ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700") : rejected
             ? "bg-red-100 text-red-800"
             : primary
               ? "bg-emerald-100 text-emerald-800"
@@ -595,7 +599,7 @@ export function MarketCompsTable({
               <span title="Pricing relevance is based on vehicle equivalence and pricing-peer criteria. Open Details for the numerical match score and reasons." className={`inline-flex rounded-full px-2 py-1 text-[11px] font-black ${tone}`}>
                 {label}
               </span>
-              <div className="mt-1 text-[9px] font-semibold text-slate-500">Details explain why →</div>
+              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? peer?.notes.join("; ") || (peer ? "Used in weighted estimate" : "Excluded or duplicate") : "Details explain why →"}</div>
             </div>
           );
         },
@@ -611,7 +615,7 @@ export function MarketCompsTable({
         ),
       },
     ],
-    [assumptions, onToggleIncluded, targetMileage, primaryCompIds, primaryIds],
+    [assumptions, onToggleIncluded, targetMileage, primaryCompIds, primaryIds, reviewPeers, reviewById],
   );
 
   const table = useReactTable({
@@ -847,10 +851,11 @@ export function MarketCompsTable({
                     }
                   />
                   <DetailItem label="Listing data completeness" value={inferredListingConfidence(selectedComp) === "High" ? "Well documented" : inferredListingConfidence(selectedComp) === "Medium" ? "Partially documented" : "Limited information"} />
-                  <DetailItem label="Included" value={selectedComp.included} />
+                  <DetailItem label="Included" value={reviewPeers ? reviewById.has(selectedComp.id) : selectedComp.included} />
+                  {reviewPeers && <DetailItem label="2.0 pricing notes" value={reviewById.get(selectedComp.id)?.notes.join("; ") || "Not used in weighted valuation"} />}
                   <DetailItem
                     label="Adjusted Value"
-                    value={formatMoney(
+                    value={reviewPeers ? (reviewById.has(selectedComp.id) ? formatMoney(reviewById.get(selectedComp.id)!.price) : "—") : formatMoney(
                       calculateAdjustedCompPrice({
                         comp: selectedComp,
                         targetMileage,

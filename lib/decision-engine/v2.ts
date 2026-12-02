@@ -5,7 +5,7 @@ export type Evidence = "High" | "Medium" | "Low" | "None";
 export type Condition = "clear" | "unknown" | "unreviewed" | "issues";
 export type EngineInput = {
   valuation: ValuationInput;
-  market: { count: number; confidence: Evidence; low?: number; high?: number; median?: number; provisional?: boolean; manualOverride?: boolean; variability?: "Insufficient" | "Low" | "Moderate" | "High"; minimumResaleStress?: number };
+  market: { count: number; closeCount?: number; confidence: Evidence; low?: number; high?: number; median?: number; provisional?: boolean; manualOverride?: boolean; variability?: "Insufficient" | "Low" | "Moderate" | "High"; minimumResaleStress?: number };
   condition: { status: Condition; reviewed: boolean; materialRisk: boolean; riskGrade: RiskGrade; lowCost?: number; highCost?: number };
   dealerFit?: number;
   searching?: boolean;
@@ -89,7 +89,7 @@ export function evaluateV2(input: EngineInput): DecisionResult {
     reasons.push("The entered bid meets the expected acquisition limit but not the conservative limit.");
     nextActions.push("Price for downside or verify the largest uncertainty.");
   }
-  if (!hasMarket || confidence==="Low") { reasons.push("Resale evidence is provisional or limited."); nextActions.push("Improve comparable evidence; verify the resale assumption."); }
+  if (!hasMarket || confidence==="Low") { reasons.push("Resale evidence is provisional or limited."); nextActions.push((market.closeCount ?? 0) >= 4 ? "Review low- and high-priced close peers for condition, title, equipment and listing quality; verify the resale assumption." : "Improve comparable evidence; verify the resale assumption."); }
   if (market.variability==="High") { reasons.push("Broader adjusted asking prices disagree substantially; valuation evidence and broader market variability are separate."); nextActions.push("Verify the source of broad market price disagreement."); }
   if (material) { reasons.push("Material vehicle risk needs independent verification."); nextActions.unshift("Resolve the material risk before committing capital."); }
   else if (unknown) { reasons.push("Condition is incomplete; adverse costs include an uncalibrated stress allowance."); nextActions.unshift("Confirm major mechanical, structural and title issues."); }

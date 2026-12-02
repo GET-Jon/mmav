@@ -193,7 +193,7 @@ export function withMarketEstimate(input:EngineInput,estimate:MarketEstimate):En
   // A dealer's explicit price override is honored by both engines, not silently overwritten.
   if(input.market.manualOverride)return input;
   return {...input,valuation:{...input.valuation,targetResaleUsed:estimate.retail??0},market:{
-    count:estimate.count,confidence:estimate.confidence,provisional:estimate.confidence==="Low",
+    count:estimate.count,closeCount:estimate.closeCount,confidence:estimate.confidence,provisional:estimate.confidence==="Low",
     variability:estimate.diagnostics?.variability,minimumResaleStress:estimate.diagnostics?.minimumResaleStress,
     low:estimate.low??undefined,high:estimate.high??undefined,median:estimate.retail??undefined,
   }};

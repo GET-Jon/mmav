@@ -92,11 +92,11 @@ function formatDate(value: string) {
 }
 
 function decisionClass(decision: string | null) {
-  if (decision === "Pass") {
+  if (decision?.startsWith("Pass") || decision?.startsWith("Above target") || decision?.startsWith("No viable")) {
     return "bg-red-100 text-red-700";
   }
 
-  if (decision === "Watch / Stretch Only") {
+  if (decision === "Watch / Stretch Only" || decision?.startsWith("Worth investigating") || decision?.startsWith("Review") || decision?.startsWith("More") || decision?.startsWith("Incomplete") || decision?.startsWith("Speculative") || decision?.startsWith("Price needed")) {
     return "bg-amber-100 text-amber-700";
   }
 
@@ -179,7 +179,7 @@ export function DealsPipelineTable({
             evaluation.vin,
             evaluation.auction_site,
             evaluation.risk_grade,
-            evaluation.decision,
+            evaluation.shadow_review?.decision.verdict ?? evaluation.decision,
             evaluation.created_by_email,
             evaluation.updated_by_email,
           ]
@@ -197,7 +197,7 @@ export function DealsPipelineTable({
       .sort((a, b) => {
         if (sortBy === "profit") {
           return (
-            (b.expected_gross_profit || 0) - (a.expected_gross_profit || 0)
+            ((b.shadow_review ? b.shadow_review.profit : b.expected_gross_profit) ?? 0) - ((a.shadow_review ? a.shadow_review.profit : a.expected_gross_profit) ?? 0)
           );
         }
 
@@ -363,11 +363,11 @@ export function DealsPipelineTable({
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
-                  {money(evaluation.target_resale_used)}
+                  {money(evaluation.shadow_review ? evaluation.shadow_review.retail : evaluation.target_resale_used)}
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3 font-semibold">
-                  {money(evaluation.expected_gross_profit)}
+                  {money(evaluation.shadow_review ? evaluation.shadow_review.profit : evaluation.expected_gross_profit)}
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
@@ -377,17 +377,16 @@ export function DealsPipelineTable({
                 <td className="whitespace-nowrap px-3 py-3">
                   <span
                     className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${decisionClass(
-                      evaluation.decision
+                      evaluation.shadow_review?.decision.verdict ?? evaluation.decision
                     )}`}
                   >
-                    {evaluation.decision || "—"}
+                    {evaluation.shadow_review?.decision.verdict ?? evaluation.decision ?? "—"}
                   </span>
                   {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (evaluation.shadow_review ? <div className="mt-1 max-w-[250px] whitespace-normal text-xs text-violet-800">
-                    <strong>2.0 saved: {evaluation.shadow_review.decision.verdict}</strong>
-                    <p>Retail {money(evaluation.shadow_review.retail)} · profit {money(evaluation.shadow_review.profit)}</p>
+                    <strong>2.0 saved</strong>
                     <p>Max buy {money(evaluation.shadow_review.decision.expectedCeiling)} · conservative {money(evaluation.shadow_review.decision.adverseCeiling)}</p>
                     <p>1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
-                  </div> : <p className="mt-1 text-xs text-slate-500">2.0: no saved review</p>)}
+                  </div> : <p className="mt-1 text-xs text-slate-500">1.0 only — no saved 2.0 review</p>)}
 
                 </td>
               </tr>
