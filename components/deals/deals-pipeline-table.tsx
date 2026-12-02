@@ -2,7 +2,7 @@
 
 import type { AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { DealStatusSelect } from "@/components/deals/deal-status-select";
 
 type SavedEvaluation = {
@@ -101,6 +101,60 @@ function decisionClass(decision: string | null) {
   }
 
   return "bg-emerald-100 text-emerald-700";
+}
+
+const engineReview = process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1";
+
+function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const review = evaluation.shadow_review;
+  const decision = review?.decision.verdict ?? evaluation.decision ?? "—";
+  const compact = decision === "Pricing Verification Required" ? "Verify pricing" : decision.split(" — ")[0];
+  const color = decision === "Pricing Verification Required" ? "bg-amber-100 text-amber-700" : decisionClass(decision);
+  if (!engineReview) {
+    return <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${decisionClass(decision)}`}>{decision}</span>;
+  }
+  return <>
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-label={`Decision details: ${decision} for ${evaluation.vehicle_title || "vehicle"}`}
+      title={decision}
+      onClick={() => dialogRef.current?.showModal()}
+      className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 text-left text-xs font-bold leading-tight hover:ring-1 hover:ring-current focus-visible:outline-2 focus-visible:outline-offset-2 ${color}`}
+    >
+      <span className="whitespace-normal">{compact}</span>
+      <span aria-hidden="true" className="shrink-0">›</span>
+    </button>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-md overflow-y-auto whitespace-normal rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/40"
+      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-slate-100 p-4">
+        <div>
+          <p className="text-xs font-semibold text-slate-500">{evaluation.vehicle_title || "Vehicle"}</p>
+          <h2 id={titleId} className="mt-1 text-base font-bold">{decision}</h2>
+        </div>
+        <button type="button" aria-label="Close decision details" onClick={() => dialogRef.current?.close()} className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-bold hover:bg-slate-200">×</button>
+      </div>
+      <div className="space-y-3 p-4 text-sm">
+        {review ? <>
+          <dl className="grid grid-cols-2 gap-3">
+            <div><dt className="text-xs text-slate-500">Expected max buy</dt><dd className="font-bold">{money(review.decision.expectedCeiling)}</dd></div>
+            <div><dt className="text-xs text-slate-500">Conservative max buy</dt><dd className="font-bold">{money(review.decision.adverseCeiling)}</dd></div>
+            <div><dt className="text-xs text-slate-500">Evidence confidence</dt><dd className="font-semibold">{review.decision.confidence}</dd></div>
+            {review.dealerFit && <div><dt className="text-xs text-slate-500">Dealer fit</dt><dd className="font-semibold">{review.dealerFit.score}/100 · {review.dealerFit.label}</dd></div>}
+          </dl>
+          {review.decision.nextActions.length > 0 && <div className="rounded-lg bg-slate-50 p-3"><p className="font-bold">Next steps</p><ul className="mt-1 list-disc space-y-1 pl-4">{review.decision.nextActions.map((action, index) => <li key={index}>{action}</li>)}</ul></div>}
+          <p className="border-t border-slate-100 pt-2 text-xs text-violet-700">Development only: 2.0 saved · 1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
+        </> : <p className="text-xs text-slate-500">Saved with Lot Logic 1.0 — no 2.0 review available.</p>}
+        <Link href={`/deals/${evaluation.id}`} className="inline-block font-semibold text-blue-700 hover:underline">Open full evaluation →</Link>
+      </div>
+    </dialog>
+  </>;
 }
 
 function compactUserLabel(emailOrName?: string | null) {
@@ -299,13 +353,13 @@ export function DealsPipelineTable({
             <col className="w-[9%]" />
             <col className="w-[6%]" />
             <col className="w-[12%]" />
-            <col className="w-[25%]" />
+            <col className={engineReview ? "w-[20%]" : "w-[25%]"} />
             <col className="w-[8%]" />
             <col className="w-[9%]" />
             <col className="w-[8%]" />
             <col className="w-[8%]" />
             <col className="w-[6%]" />
-            <col className="w-[9%]" />
+            <col className={engineReview ? "w-[14%]" : "w-[9%]"} />
           </colgroup>
           <thead className="bg-slate-50 text-xs uppercase text-slate-500">
             <tr>
@@ -315,7 +369,7 @@ export function DealsPipelineTable({
               <th className="px-4 py-3">Vehicle</th>
               <th className="px-4 py-3">Mileage</th>
               <th className="whitespace-nowrap px-3 py-3">Current Bid</th>
-              <th className="px-4 py-3">Target</th>
+              <th className="px-4 py-3">{engineReview ? "Retail" : "Target"}</th>
               <th className="px-4 py-3">Profit</th>
               <th className="px-4 py-3">Risk</th>
               <th className="whitespace-nowrap px-3 py-3">Decision</th>
@@ -375,20 +429,7 @@ export function DealsPipelineTable({
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
-                  <span
-                    className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${decisionClass(
-                      evaluation.shadow_review?.decision.verdict ?? evaluation.decision
-                    )}`}
-                  >
-                    {evaluation.shadow_review?.decision.verdict ?? evaluation.decision ?? "—"}
-                  </span>
-                  {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (evaluation.shadow_review ? <div className="mt-1 max-w-[250px] whitespace-normal text-xs text-violet-800">
-                    <strong>2.0 saved</strong>
-                    <p>Max buy {money(evaluation.shadow_review.decision.expectedCeiling)} · conservative {money(evaluation.shadow_review.decision.adverseCeiling)}</p>
-                    {evaluation.shadow_review.dealerFit && <p>Dealer fit: {evaluation.shadow_review.dealerFit.score}/100 · {evaluation.shadow_review.dealerFit.label}</p>}
-                    <p>1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
-                  </div> : <p className="mt-1 text-xs text-slate-500">1.0 only — no saved 2.0 review</p>)}
-
+                  <DecisionPill evaluation={evaluation} />
                 </td>
               </tr>
             ))}
