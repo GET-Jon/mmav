@@ -2,7 +2,8 @@ import { estimateMarket, withMarketEstimate, type MarketInput, type MarketTrace 
 import { buildClarifications, applyClarifications, type ClarificationContext, type ClarificationResponses } from "./clarifications";
 import { compareEconomics } from "./comparison";
 import { assessMarketability, type TimingEvidence } from "./marketability";
-import type { EngineInput } from "./v2";
+import { evaluateV2, type EngineInput } from "./v2";
+import { calculateDealerFit } from "../dealer-fit/calculate-dealer-fit";
 import type { ValuationOutput } from "../../types/evaluation";
 /** One versioned result, evaluated once per snapshot; never used to overwrite 1.0 economics. */
 export const REVIEW_SCHEMA="lot-logic-acquisition-review/v1";
@@ -11,13 +12,31 @@ export function acquisitionReview(market:MarketInput,input:EngineInput,legacy:Va
   const questions=buildClarifications(market,baseline,input,clarification?.context);
   const resolved=applyClarifications(market,baseline,input,questions,clarification?.responses);
   const marketV2=resolved.market===market&&!trace?baseline:estimateMarket(resolved.market,trace);
-  const v2Input=withMarketEstimate(resolved.decision,marketV2);
+  const marketInput=withMarketEstimate(resolved.decision,marketV2);
+  // Compute financial facts first, without strategy feedback, then apply the
+  // existing fit policy exactly once. Older frozen captures retain their score.
+  const economicDecision=input.dealerFitVehicle ? evaluateV2({...marketInput,dealerFit:undefined}) : null;
+  const expected=economicDecision?.scenarios.find(s=>s.name==="Expected");
+  const fit=input.dealerFitVehicle ? calculateDealerFit({
+    vehicle:{...input.dealerFitVehicle,trim:resolved.market.trim??input.dealerFitVehicle.trim},
+    financial:{
+      expectedGrossProfit:expected?.profit??null,targetProfit:expected?.requiredProfit??null,
+      finalRetailTarget:expected?.resale??null,currentBid:marketInput.valuation.currentBid,
+      compConfidence:marketInput.market.manualOverride?"Low":marketV2.confidence==="None"?"Low":marketV2.confidence,
+      includedCompCount:marketV2.count,riskGrade:marketInput.condition.riskGrade,
+      // Don't let an optimistic exceptional-profit override negate material risk or weak evidence.
+      decision:economicDecision?.verdict.startsWith("Pass")?"Pass":economicDecision?.conditional?"Watch / Stretch Only":null,
+    }
+  }):null;
+  const dealerFit=fit?{...fit,cautions:fit.cautions.map(c=>c.startsWith("Validate the resale target")&&marketV2.closeCount>=4
+    ?"Close matches exist, but pricing evidence needs verification before relying on the bid guidance.":c)}:null;
+  const v2Input=dealerFit?{...marketInput,dealerFit:dealerFit.score}:marketInput;
   const comparison=compareEconomics(v2Input,legacy,legacyScore);
   const marketability=assessMarketability(resolved.market,marketV2,timing);
   if(marketability.nextAction&&comparison.result.scenarios.length&& !comparison.result.verdict.startsWith("Pass") && !input.searching)
     comparison.result.nextActions.push(marketability.nextAction);
-  const snapshot={schema:REVIEW_SCHEMA,decision:comparison.result,retail:comparison.expected?.resale??null,profit:comparison.profit,marketability};
-  return {marketV2,v2Input,comparison,marketability,snapshot,questions,clarificationApplied:resolved.applied,clarificationResponses:resolved.accepted};
+  const snapshot={schema:REVIEW_SCHEMA,decision:comparison.result,retail:comparison.expected?.resale??null,profit:comparison.profit,marketability,...(dealerFit?{dealerFit}: {})};
+  return {marketV2,v2Input,comparison,marketability,dealerFit,snapshot,questions,clarificationApplied:resolved.applied,clarificationResponses:resolved.accepted};
 }
 export type AcquisitionSnapshot=ReturnType<typeof acquisitionReview>["snapshot"];
 /** Saved shadow result only: never re-run valuation or guess for a legacy-only record. */
@@ -26,5 +45,6 @@ export function readSavedReview(value:unknown):AcquisitionSnapshot|null {
   const s=value as Partial<AcquisitionSnapshot>;
   if(s.schema!==REVIEW_SCHEMA||typeof s.decision?.verdict!=="string"||!s.marketability||typeof s.marketability.label!=="string")return null;
   if(![s.retail,s.profit,s.decision.expectedCeiling,s.decision.adverseCeiling].every(n=>n===null||(typeof n==="number"&&Number.isFinite(n))))return null;
+  if(s.dealerFit && (!Number.isFinite(s.dealerFit.score)||s.dealerFit.score<0||s.dealerFit.score>100||typeof s.dealerFit.label!=="string"))return null;
   return s as AcquisitionSnapshot;
 }

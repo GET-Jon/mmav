@@ -385,6 +385,7 @@ export function DealsPipelineTable({
                   {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (evaluation.shadow_review ? <div className="mt-1 max-w-[250px] whitespace-normal text-xs text-violet-800">
                     <strong>2.0 saved</strong>
                     <p>Max buy {money(evaluation.shadow_review.decision.expectedCeiling)} · conservative {money(evaluation.shadow_review.decision.adverseCeiling)}</p>
+                    {evaluation.shadow_review.dealerFit && <p>Dealer fit: {evaluation.shadow_review.dealerFit.score}/100 · {evaluation.shadow_review.dealerFit.label}</p>}
                     <p>1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
                   </div> : <p className="mt-1 text-xs text-slate-500">1.0 only — no saved 2.0 review</p>)}
 

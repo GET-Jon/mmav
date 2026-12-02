@@ -49,7 +49,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
     {label:"Deal Economics / 100",a:legacyScore,b:comparableScore,kind:"score",note:"Identical legacy scoring formula and 1.0 profit target (80% target attainment, 20% return on capital). Not a confidence or risk score."},
     {label:"Required gross profit",a:priced?legacy.desiredProfitTarget:null,b:expected?.requiredProfit??null,kind:"money",note:"Each engine’s own policy target; 2.0 honors the configured floor and rounds conservatively."},
     {label:"Recommended max buy",a:priced?legacy.maxSmartBid:null,b:v2.expectedCeiling,kind:"money",note:"Acquisition price ceiling before other costs; based on each engine’s expected profit policy."},
-    {label:"Dealer fit",a:fit,b:fit,kind:"score",shared:true,note:"Existing dealer fit score; 2.0 does not independently calculate it."},
+    {label:"Dealer fit",a:fit,b:review.dealerFit?.score??fit,kind:"score",shared:!review.dealerFit,note:"Same existing inventory strategy rules; 2.0 uses its own economics and evidence, not legacy market metrics."},
     {label:"Pricing evidence count",a:input.market.count,b:marketV2.count,kind:"text",note:"2.0 includes eligible additional candidates and removes duplicate vehicles."},
     {label:"Close pricing peers",a:primaryCount,b:marketV2.closeCount,kind:"text",note:"2.0 close peers require matching reported configuration, close mileage and uncapped adjustments."},
     {label:"Market pricing evidence",a:marketEvidence,b:marketV2.confidence,kind:"text",note:"2.0 independently assesses pricing evidence. Not overall decision confidence."},

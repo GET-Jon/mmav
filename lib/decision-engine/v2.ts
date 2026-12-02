@@ -1,4 +1,5 @@
 /** Experimental shadow engine. Pure, deterministic and never used to save or bill an evaluation. */
+import type { DealerFitVehicleInput } from "../dealer-fit/types";
 import type { ValuationInput, RiskGrade } from "../../types/evaluation";
 
 export type Evidence = "High" | "Medium" | "Low" | "None";
@@ -8,6 +9,8 @@ export type EngineInput = {
   market: { count: number; closeCount?: number; confidence: Evidence; low?: number; high?: number; median?: number; provisional?: boolean; manualOverride?: boolean; variability?: "Insufficient" | "Low" | "Moderate" | "High"; minimumResaleStress?: number };
   condition: { status: Condition; reviewed: boolean; materialRisk: boolean; riskGrade: RiskGrade; lowCost?: number; highCost?: number };
   dealerFit?: number;
+  /** When supplied, acquisitionReview recomputes the existing fit policy using 2.0 economics. */
+  dealerFitVehicle?: DealerFitVehicleInput;
   searching?: boolean;
   minimumProfit?: number;
 };
