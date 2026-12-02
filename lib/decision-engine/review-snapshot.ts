@@ -1,3 +1,4 @@
+import { redactExportCredentials } from "../export-redaction";
 /** Development-only, local download. No network, persistence or evaluator mutation. */
 import { type ClarificationContext } from "./clarifications";
 import { calculateCompSummary, calculateMileageAdjustment } from "../comps";
@@ -39,5 +40,6 @@ export function replayReview(input: ReviewInput) {
 }
 export function createReviewSnapshot(input: ReviewInput, displayedLegacy: ValuationOutput) {
   const frozen: ReviewInput={...input,market:{...input.market,comps:input.market.comps.map(safeComp)}};
-  return {schema:"lot-logic-engine-review/v1", capturedAt:new Date().toISOString(), input:frozen, displayedLegacy, output:replayReview(frozen)};
+  const sanitized=redactExportCredentials(frozen) as ReviewInput;
+  return {schema:"lot-logic-engine-review/v1", capturedAt:new Date().toISOString(), input:sanitized, displayedLegacy, output:replayReview(sanitized)};
 }

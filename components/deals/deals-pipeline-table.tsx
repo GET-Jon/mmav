@@ -92,7 +92,7 @@ function formatDate(value: string) {
 }
 
 function decisionClass(decision: string | null) {
-  if (decision?.startsWith("Pass") || decision?.startsWith("Above target") || decision?.startsWith("No viable")) {
+  if (decision?.startsWith("Pass") || (decision?.startsWith("Above target") || decision?.startsWith("Above buy target")) || decision?.startsWith("No viable")) {
     return "bg-red-100 text-red-700";
   }
 

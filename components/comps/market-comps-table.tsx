@@ -355,7 +355,7 @@ function CompFitExplanation({
             Market distance
           </div>
           <div className="mt-1 text-sm font-black text-slate-900">
-            {formatNumber(comp.distance)} mi
+            {comp.source === "Auto.dev" ? "Not verified" : `${formatNumber(comp.distance)} mi`}
           </div>
           <div className="mt-1 text-xs font-semibold text-slate-500">
             Target mileage: {formatNumber(targetMileage)} mi
@@ -483,9 +483,10 @@ export function MarketCompsTable({
         cell: ({ row }) => (
           <div className="min-w-[120px] max-w-[190px]">
             <span className="block truncate font-semibold text-slate-700">
-              {row.original.trim || "Unavailable"}
+              {reviewById.get(row.original.id)?.resolvedTrim || row.original.trim || "Unavailable"}
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-1">
+              {reviewById.get(row.original.id)?.resolvedTrim&&<span title="Resolved from listing title; provider field retained in details" className="text-[9px] font-semibold text-blue-700">Title resolved ⓘ</span>}
               {!reviewPeers && <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ${tierTone(row.original)}`}
               >
@@ -725,13 +726,13 @@ export function MarketCompsTable({
             <div className="sticky top-0 z-20 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-5">
               <div>
                 <div className="text-[10px] font-black uppercase tracking-[0.14em] text-blue-700">
-                  MarketCheck Comparable
+                  {selectedComp.source} Comparable
                 </div>
                 <h2 className="mt-1 text-xl font-black text-slate-950">
                   {selectedComp.year} {selectedComp.model}
                 </h2>
                 <p className="mt-1 text-sm font-semibold text-slate-500">
-                  {selectedComp.trim || "Trim unavailable"}
+                  {reviewById.get(selectedComp.id)?.resolvedTrim || selectedComp.trim || "Trim unavailable"}
                 </p>
               </div>
               <button
@@ -745,6 +746,7 @@ export function MarketCompsTable({
             </div>
 
             <div className="max-h-[calc(90vh-92px)] overflow-y-auto px-6 py-5">
+              {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from listing title</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
               <CompFitExplanation
                 comp={selectedComp}
                 targetMileage={targetMileage}

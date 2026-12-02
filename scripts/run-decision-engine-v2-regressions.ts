@@ -30,7 +30,7 @@ assert.equal(run({valuation:{...base.valuation,currentBid:NaN}}).expectedCeiling
 assert.match(run({condition:{...base.condition,riskGrade:"High"}}).verdict,/Review material risk/);
 assert.match(run({valuation:{...base.valuation,hasAvoidFlag:true},market:{count:0,confidence:"None"}}).verdict,/Pass/);
 assert.match(run({valuation:{...base.valuation,currentBid:1000,targetResaleUsed:5000}}).verdict,/viable bid/);
-assert.match(run({valuation:{...base.valuation,currentBid:27000}}).verdict,/Above target/);
+assert.match(run({valuation:{...base.valuation,currentBid:27000}}).verdict,/Above buy target/);
 assert.equal(run({valuation:{...base.valuation,currentBid:20000}}).expectedCeiling,normal.expectedCeiling);
 assert.ok(run({minimumProfit:8000}).expectedCeiling!<normal.expectedCeiling!);
 assert.equal(run({dealerFit:30}).conditional,true);

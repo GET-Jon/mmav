@@ -15,6 +15,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AppTopNav } from "@/components/navigation/app-top-nav";
 import { MarketCompsTable } from "@/components/comps/market-comps-table";
+import { MarketabilitySummary } from "@/components/evaluation/marketability-summary";
 import { CompRefinementUpdate } from "@/components/comps/comp-refinement-update";
 import { ConditionChoiceIcon } from "@/components/evaluation/condition-choice-icon";
 import {
@@ -1658,7 +1659,7 @@ export function EvaluationWorkspace({
     if (!pending) return;
     pendingRefinementRef.current = null;
     setRefinementTracking(false);
-    const event = buildRefinementEvent(pending.before, refinementSnapshot, pending.action, refinementErrorRef.current || undefined);
+    const event = buildRefinementEvent(pending.before, latestRefinementSnapshotRef.current, pending.action, refinementErrorRef.current || undefined);
     refinementErrorRef.current = null;
     setRefinementEvents(previous => [event, ...previous].slice(0, 30));
   }, [refinementTracking, marketCheckLoading, autoDevDiscoveryLoading, compSearchImproving, comps, compSummary, marketCheckSearchMeta]);
@@ -5283,7 +5284,7 @@ export function EvaluationWorkspace({
   // The preview evaluator and saved shadow snapshot consume identical inputs.
   const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType,
-                    trim:decodedVehicle?.trim || manualVehicle.trim,assumptions:activeAssumptions};
+                    trim:decodedVehicle?.trim || manualVehicle.trim,cylinders:Number(decodedVehicle?.engineCylinders)||null,assumptions:activeAssumptions};
   const engineReviewInput: EngineInput = {
                   valuation: valuationInput,
                   market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
@@ -5311,6 +5312,8 @@ export function EvaluationWorkspace({
 
   const primaryReview = engineReviewRefined;
   const primaryMarket = primaryReview?.marketV2;
+  if(primaryMarket)latestRefinementSnapshotRef.current={...refinementSnapshot,selected:primaryMarket.count,primaryIds:primaryMarket.peers.filter(p=>p.close).map(p=>p.id),primaryCount:primaryMarket.closeCount,retail:primaryMarket.retail,confidence:primaryMarket.confidence==="None"?"Low":primaryMarket.confidence,regions:marketCheckSearchMeta?.searchedZips??[]};
+  const lastSearch=refinementEvents.find(e=>e.action==="search");
   const primaryDecision = primaryReview?.snapshot.decision;
   const primaryFit=primaryReview?.dealerFit??dealerFitResult;
   const rangeMoney=(n:number|null|undefined)=>n==null?"—":money(Math.round(n/100)*100);
@@ -5323,7 +5326,7 @@ export function EvaluationWorkspace({
   const primaryMarketAdvice = engineReviewInput.market.manualOverride ? "Dealer-entered resale estimate; independently verify it before relying on the result." : primaryMarket && primaryMarket.closeCount >= 4
     ? primaryMarket.confidence === "Low" ? "Close matches found, but asking prices vary or evidence is uneven. Investigate price differences before buying." : "Close matches support the estimate; asking prices are not completed sales."
     : "Few close matches. Confirm configuration or seek more relevant listings.";
-  const negativeVerdict = !!primaryDecision && /^(Pass|Above target|No viable|Speculative only)/.test(primaryDecision.verdict);
+  const negativeVerdict = !!primaryDecision && /^(Pass|Above (buy )?target|No viable|Speculative only)/.test(primaryDecision.verdict);
   const primaryVerdictTone = primaryDecision?.verdict === "Worth pursuing" ? "bg-emerald-100 text-emerald-800" : negativeVerdict ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800";
   const primaryBannerTone=primaryDecision?.verdict==="Worth pursuing"?"border-emerald-200 bg-emerald-50/40":negativeVerdict?"border-red-200 bg-red-50/40":"border-amber-200 bg-amber-50/40";
 
@@ -8018,7 +8021,8 @@ export function EvaluationWorkspace({
                             </div>
                           </details>
                         </div>
-                        {primaryMarket && <p className="mt-2 text-xs text-slate-500">{coverageDisclosure}</p>}
+                        {primaryMarket && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer text-blue-700">{searchCoverage.searched} search areas checked</summary>{coverageDisclosure}</details>}
+                        {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs"><summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search incomplete":"Search updated"} · {lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · {lastSearch.primaryDelta===0?"No new close peers":`${lastSearch.primaryDelta>0?"+":""}${lastSearch.primaryDelta} close peers`}</summary><div className="mt-2 space-y-1 text-slate-600"><p>{lastSearch.newUnique} new candidates · {lastSearch.newRegions.length} new search areas</p><p>Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)}</p><p>Pricing confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>{lastSearch.primaryDelta===0&&<p>More listings do not necessarily provide stronger evidence.</p>}{lastSearch.error&&<p>{lastSearch.error}</p>}</div></details>}
                         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
                           {(primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff) ? (
                             <>
@@ -8302,7 +8306,7 @@ export function EvaluationWorkspace({
                 <article className={`flex h-full flex-col rounded-[20px] border p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)] ${primaryDecision ? primaryBannerTone : decisionBannerTone}`}>
                   <div className="flex items-start justify-between gap-3">
                     <h2 className="text-base font-black text-slate-950">Lot Logic Verdict</h2>
-                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict : <>{lotLogicIcon}{lotLogicLabel}</>}</span>
+                    <button type="button" onClick={()=>setWhyLotLogicOpen(true)} className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict : <>{lotLogicIcon}{lotLogicLabel}</>} ⓘ</button>
                   </div>
                   <div className="mt-4 grid gap-2 border-t border-current/10 pt-4 text-center sm:grid-cols-3 sm:gap-3">
                     <button
@@ -8333,11 +8337,11 @@ export function EvaluationWorkspace({
                     </div>
                   </div>
                   {primaryDecision ? <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5">
-                    <p className="font-bold">{primaryEvidenceText}</p><p>{primaryMarketAdvice}</p><p className="mt-1 text-slate-500">{coverageDisclosure}</p>
-                    <p className="mt-2">Planning resale range: <strong>{rangeMoney(primaryDecision.scenarios[2]?.resale)}–{rangeMoney(primaryDecision.scenarios[0]?.resale)}</strong></p>
+                    <div className="flex flex-wrap gap-2">{[primaryMarket?.confidence+" confidence",`${primaryMarket?.closeCount??0} close · ${(primaryMarket?.count??0)-(primaryMarket?.closeCount??0)} related`,`Price variability: ${primaryMarket?.diagnostics?.variability??"Unknown"}`].map(label=><button key={label} type="button" onClick={()=>setWhyLotLogicOpen(true)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-blue-50">{label} ⓘ</button>)}</div>
+                    <details className="mt-2"><summary className="cursor-pointer font-semibold text-blue-700">Valuation range & evidence</summary><p>{primaryEvidenceText}. {primaryMarketAdvice}</p><p>{coverageDisclosure}</p><p>Planning resale range: <strong>{rangeMoney(primaryDecision.scenarios[2]?.resale)}–{rangeMoney(primaryDecision.scenarios[0]?.resale)}</strong></p></details>
                     <div className="mt-2 grid grid-cols-2 gap-2"><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Expected max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.expectedCeiling)}</strong></div><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Conservative max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.adverseCeiling)}</strong></div></div>
-                    <p>Adverse profit: <strong>{primaryMoney(primaryDecision.scenarios[2]?.profit)}</strong></p>
-                    <p className="mt-2 font-semibold">{primaryDecision.nextActions[0]}</p>{primaryFit.score<55 && <p className="mt-1 text-slate-600">Dealer fit: {primaryFit.label}. {primaryFit.cautions[0] || primaryFit.reasons[0] || "Check this vehicle against your inventory strategy."}</p>}
+                    <details className="mt-2"><summary className="cursor-pointer font-bold text-blue-700">Profit scenarios ⓘ</summary><div className="mt-1 space-y-1">{primaryDecision.scenarios.map(s=><div key={s.name} className="flex justify-between gap-2"><span>{s.name} · resale {primaryMoney(s.resale)} · costs {primaryMoney(s.additionalCosts)}</span><strong>{primaryMoney(s.profit)}</strong></div>)}</div></details>
+                    <p className="mt-2 font-semibold">{primaryDecision.nextActions[0]}</p>{primaryFit.score<55 && <details className="mt-1 text-slate-600"><summary className="cursor-pointer">Dealer fit: {primaryFit.label}</summary>{primaryFit.cautions[0] || primaryFit.reasons[0] || "Check this vehicle against your inventory strategy."}</details>}
                   </div> : provisionalFallbackPricing && hasEvaluationData ? (
                     <div role="note" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs font-semibold leading-5 text-amber-900">
                       <span className="font-black">Market pricing needs verification.</span>{" "}
@@ -8378,7 +8382,7 @@ export function EvaluationWorkspace({
                     <button type="button" aria-label="View Dealer Fit decision details" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Dealer Fit" score={primaryReview ? primaryFit.score : dealerFitScoreDisplay} tone="blue" isEmpty={!hasEvaluationData} /></button>
                   </div>
                   <button type="button" aria-label="View Current Market Age decision details" onClick={() => setWhyLotLogicOpen(true)} className="mt-4 w-full border-t border-slate-100 pt-4 text-left transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600">
-                    {primaryReview ? <div className="rounded-xl bg-slate-50 p-3 text-xs"><p className="font-bold">Marketability · {primaryReview.marketability.label}</p><p className="mt-2 text-lg font-black">{primaryReview.marketability.activeMedian ?? "—"}{primaryReview.marketability.activeMedian != null && " days"}</p><p>Median active listing age · {primaryReview.marketability.cohort} ({primaryReview.marketability.activeCount})</p><p className="mt-2 text-slate-500">{primaryReview.marketability.caution}</p></div> : <MarketLiquidityVisual soldLow={liquiditySoldLow} soldHigh={liquiditySoldHigh} soldMedian={liquiditySoldMedian} activeDays={liquidityActiveDays} label={liquidityLabel} confidence={liquidityConfidence} sampleSize={liquiditySampleSize} />}
+                    {primaryReview ? <MarketabilitySummary marketability={primaryReview.marketability}/> : <MarketLiquidityVisual soldLow={liquiditySoldLow} soldHigh={liquiditySoldHigh} soldMedian={liquiditySoldMedian} activeDays={liquidityActiveDays} label={liquidityLabel} confidence={liquidityConfidence} sampleSize={liquiditySampleSize} />}
                   </button>
                 </article>
               </section>

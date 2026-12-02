@@ -112,3 +112,20 @@ assert.equal(run([hondaComp("wrong-model",{model:"Honda Civic"})],honda).closeCo
 assert.equal(run([hondaComp("ineligible",{included:false,autoIncludeEligible:false})],honda).count,0);
 assert.equal(run([hondaComp("far",{mileage:120000})],honda).closeCount,0);
 console.log("Documented configuration resolution safeguards passed.");
+
+// Velar-style regression: abbreviated structured label versus original listing title.
+const trimBase={make:"Land Rover",model:"Range Rover Velar",trim:"R-Dynamic SE",drive:"AWD",cylinders:4};
+const titleComp=(id:string,heading:string,cylinders:number,extra:Partial<MarketComp>={}):MarketComp=>comp(id,{model:"Range Rover Velar",trim:"SE",equivalenceTier:"near",equivalenceReasons:["variant differs or is incomplete: r dynamic se vs se"],marketCheckDetails:{heading,cylinders,fuelType:"Gasoline",drivetrain:"AWD"},...extra});
+const recovered=run([
+ titleComp("title-a","2019 Land Rover Range Rover Velar P250 R-Dynamic SE",4),
+ titleComp("title-b","2019 Range Rover Velar SE R-Dynamic SUV",4),
+ titleComp("conflicting-engine","2019 Range Rover Velar P380 R-Dynamic SE",6),
+ titleComp("not-a-trim","2019 Range Rover Velar SE R-Dynamic SE style",4),
+ titleComp("hard-conflict","2019 Range Rover Velar R-Dynamic SE",4,{equivalenceTier:"supporting"}),
+],trimBase);
+assert.equal(recovered.closeCount,2);
+assert.ok(recovered.peers.filter(p=>p.close).every(p=>p.resolvedTrim==="R-Dynamic SE"));
+assert.ok(!recovered.peers.some(p=>p.id==="conflicting-engine"||p.id==="hard-conflict"));
+assert.equal(recovered.confidence,"Low");
+assert.ok(recovered.diagnostics!.closeWeightShare>=1/1.65-1e-9);
+console.log("Listing-title recovery, conflicting-engine exclusion and directional-weight cap passed.");

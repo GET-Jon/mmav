@@ -103,3 +103,9 @@ for(const file of process.argv.slice(2)){
  const changes=JSON.stringify(replay)!==JSON.stringify(snapshot.output);
  console.log(JSON.stringify({file,changedFromCapture:changes,legacyRetail:replay.legacySummary.fastSaleTarget,v2Retail:replay.marketV2.retail,legacyPrimary:replay.legacySummary.primaryCompCount,v2Close:replay.marketV2.closeCount,v2Confidence:replay.marketV2.confidence,broadVariability:replay.marketV2.diagnostics?.variability,v2Range:[replay.marketV2.low,replay.marketV2.high],v2AdverseCeiling:replay.comparison.result.adverseCeiling,legacyVerdict:snapshot.input.display.legacyLabel,v2Verdict:replay.comparison.result.verdict,clarifications:replay.clarifications.map((q:{id:string;materiality:number|null})=>({id:q.id,materiality:q.materiality}))}));
 }
+
+import {redactExportCredentials} from "../lib/export-redaction";
+const credentialTest=redactExportCredentials({imageUrl:"https://example.test/image?api_key=FAKE_SECRET&size=100",nested:{token:"value",apiKey:"FAKE_SECRET"},list:["https://example.test/?access_token=FAKE_SECRET"]});
+assert.ok(!JSON.stringify(credentialTest).includes("FAKE_SECRET"));
+assert.ok(JSON.stringify(credentialTest).includes("size=100"));
+console.log("Export credential redaction passed.");

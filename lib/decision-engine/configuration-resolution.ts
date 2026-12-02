@@ -22,3 +22,14 @@ export function resolvePricingConfiguration(v:Vehicle){
   }
   return {drive:resolvedDrive,trim:resolvedTrim,notes,source:notes.length?CRV_2019_SOURCE:null,documented};
 }
+
+/** Recover a more specific reported trim from the original listing title.
+ * Only refine a shorter structured label that is a whole-word subset of the requested
+ * trim. Never substitute an unrelated or explicitly conflicting trim.
+ */
+export function resolveListingTrim(target:string|null|undefined, structured:string|null|undefined, heading:string|null|undefined, model:string|undefined) {
+  const t=normalizeVehicleText(target), s=normalizeVehicleText(structured), h=normalizeVehicleText(heading), m=normalizeVehicleText(model);
+  const phrase=(hay:string,needle:string)=>!!needle&&(" "+hay+" ").includes(" "+needle+" ");
+  if(!t||!s||t===s||!phrase(t,s)||!(phrase(h,t)||(t.endsWith(" "+s)&&phrase(h,s+" "+t.slice(0,-s.length).trim())))||!phrase(h,m)||/\b(not|style|look|replica|clone|conversion)\b/.test(h))return null;
+  return target??null;
+}

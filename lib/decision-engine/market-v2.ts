@@ -5,12 +5,12 @@ import { calculateMileageAdjustment } from "../comps";
 import { canonicalDrivetrain, canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
-import { resolvePricingConfiguration } from "./configuration-resolution";
+import { resolveListingTrim, resolvePricingConfiguration } from "./configuration-resolution";
 import { observedTrimCohorts } from "./observed-trim-cohorts";
 import type { EngineInput, Evidence } from "./v2";
 
-export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; assumptions: Assumptions };
-type Peer = { id:string; label:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
+export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; cylinders?:number|null; assumptions: Assumptions };
+type Peer = { id:string; label:string; resolvedTrim?:string; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
 export type MarketVariability = "Insufficient" | "Low" | "Moderate" | "High";
 export type EvidenceDiagnostics = { closeEffectiveCount:number; closeWeightShare:number; closeCentralSpread:number|null; closeFullSpread:number|null; broadCentralSpread:number; broadFullSpread:number; medianDivergence:number|null; variability:MarketVariability; minimumResaleStress:number };
 export type RangeDiagnostics = { observedLow:number|null; observedHigh:number|null; stressLow:number; stressHigh:number; trimLow:number|null; trimHigh:number|null; trimCohortCount:number };
@@ -49,9 +49,16 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const candidateConfig=resolvePricingConfiguration({make:input.make,model:c.model,year:c.year,drive:details?.drivetrain,trim:c.trim});
     // Only apply candidate rules when the subject is in the same documented model scope.
     const scoped=targetConfig.documented&&candidateConfig.documented;
-    const candidateTrim=scoped?candidateConfig.trim:c.trim;
+    let candidateTrim=scoped?candidateConfig.trim:c.trim;
+    const candidateCylinders=details?.identityVerification?.cylinders??details?.cylinders;
+    const engineConflict=!!input.cylinders&&!!candidateCylinders&&input.cylinders!==candidateCylinders;
+    const recovered=resolveListingTrim(targetConfig.trim,candidateTrim,details?.heading,input.model);
+    const canRecover=identity==="near"&&!!recovered&&!engineConflict&&(!input.cylinders||!!candidateCylinders)&&
+      c.equivalenceReasons?.length===1&&/^variant differs or is incomplete:/i.test(c.equivalenceReasons[0]);
+    if(canRecover){candidateTrim=recovered;identity="direct";}
     const targetDrive=targetConfig.drive, drive=scoped?candidateConfig.drive:canonicalDrivetrain(details?.drivetrain);
     const resolvedNotes=scoped?[...targetConfig.notes,...candidateConfig.notes]:[];
+    if(canRecover)resolvedNotes.push("Specific trim recovered from original listing title; structured trim was abbreviated. Engine conflicts remain excluded.");
     const trimMatch=!!targetTrim&&exactTrim(candidateTrim)===targetTrim;
     // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
     // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
@@ -75,6 +82,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       yearGap>2&&"year_gap_over_2",
       (targetFuel&&fuel&&targetFuel!==fuel)&&"fuel_conflict",
       driveConflict&&"drive_conflict",
+      engineConflict&&"engine_cylinder_conflict",
       (c.equivalenceReasons||[]).some(r=>/transmission differs|engine family differs|generation mismatch|material variant differs|body configuration differs|cab configuration differs/i.test(r))&&"material_identity_conflict",
     ].filter((r):r is string=>typeof r==="string"&&r.length>0);
     if(reasons.length){trace?.({id:c.id,stage:"rejected",reasons,normalized});rejected++;continue;}
@@ -101,7 +109,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       (1/(1+Math.abs(m.mileageDelta)/25000))*(Math.min(100,c.qualityScore)/100)*
       (missingConfig ? .7 : 1)*(m.capped ? .3 : m.reliability==="caution" ? .5 : 1)*
       (c.included?1:.85);
-    const peer:Peer={id:c.id,label:[c.year,c.model,c.trim].filter(Boolean).join(" "),price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes,adjustments:[],classification:close?"Direct":"Directional"};
+    const peer:Peer={id:c.id,label:[c.year,c.model,candidateTrim].filter(Boolean).join(" "),...(canRecover&&candidateTrim?{resolvedTrim:candidateTrim}:{}),price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes,adjustments:[],classification:close?"Direct":"Directional"};
     const region=c.region||[details?.city,details?.state].filter(Boolean).join(", ")||"";
     const configuration=[details?.bodyType,details?.engine,details?.transmission,details?.cylinders].map(v=>String(v||"").trim().toLowerCase()).join("|");
     const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(candidateTrim),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(candidateTrim)&&!/^\d+$/.test(exactTrim(candidateTrim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
@@ -127,6 +135,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const peers=entries.map(e=>e.peer);
   if(!peers.length){result.reasons.push("No defensible direct or related pricing evidence; do not infer a retail price.");return result;}
   // A pile of weak observations cannot drown out a meaningful close-peer cohort.
+  const uncappedPeers=peers.map(p=>({...p}));
   const closeTotal=peers.filter(p=>p.close).reduce((s,p)=>s+p.weight,0);
   const otherTotal=peers.filter(p=>!p.close).reduce((s,p)=>s+p.weight,0);
   if(peers.filter(p=>p.close).length>=2&&otherTotal>closeTotal*.65){
@@ -163,7 +172,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   result.diagnostics={closeEffectiveCount:Math.round(closeEffective*10)/10,closeWeightShare:closeWeight,closeCentralSpread:closeSpread,closeFullSpread,broadCentralSpread:spread,broadFullSpread:fullSpread,medianDivergence,variability,minimumResaleStress:stress};
   const retail=round(median*(1-discount));
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
-  const observedLow=round(quantile(peers,.1)*(1-discount)), observedHigh=round(quantile(peers,.9)*(1-discount));
+  const observedLow=round(Math.min(quantile(peers,.1),quantile(uncappedPeers,.1))*(1-discount)), observedHigh=round(Math.max(quantile(peers,.9),quantile(uncappedPeers,.9))*(1-discount));
   const stressLow=round(median*(1-stress)*(1-discount)), stressHigh=round(median*(1+stress)*(1-discount));
   const cohorts=observedTrimCohorts(input,peers);
   const trimLow=cohorts.length>=2?Math.min(...cohorts.map(c=>c.retail)):null;
