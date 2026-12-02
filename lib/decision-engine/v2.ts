@@ -20,6 +20,7 @@ export type DecisionResult = {
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
 const nonnegative = (n: unknown): n is number => finite(n) && n >= 0;
 const positive = (n: unknown): n is number => finite(n) && n > 0;
+const money=(n:number)=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0});
 const roundDown = (n: number) => Math.floor(n / 100) * 100;
 const roundUp = (n: number) => Math.ceil(n / 100) * 100;
 
@@ -87,7 +88,7 @@ export function evaluateV2(input: EngineInput): DecisionResult {
   if(hardAvoid) return result;
   if (validPrice && e.maxBuy!==null && v.currentBid<=e.maxBuy && (a.maxBuy===null||v.currentBid>a.maxBuy)) {
     reasons.push("The entered bid meets the expected acquisition limit but not the conservative limit.");
-    nextActions.push("Price for downside or verify the largest uncertainty.");
+    nextActions.push(a.maxBuy!==null ? `Negotiate toward ${money(a.maxBuy)} for downside protection (${money(v.currentBid-a.maxBuy)} below your bid). In the adverse scenario, profit is estimated at ${money(a.profit??0)} against a ${money(a.requiredProfit)} target.` : "No conservative buying limit is supported; verify the downside before committing capital.");
   }
   if (!hasMarket || confidence==="Low") { reasons.push("Resale evidence is provisional or limited."); nextActions.push((market.closeCount ?? 0) >= 4 ? "Review low- and high-priced close peers for condition, title, equipment and listing quality; verify the resale assumption." : "Improve comparable evidence; verify the resale assumption."); }
   if (market.variability==="High") { reasons.push("Broader adjusted asking prices disagree substantially; valuation evidence and broader market variability are separate."); nextActions.push("Verify the source of broad market price disagreement."); }
@@ -97,7 +98,8 @@ export function evaluateV2(input: EngineInput): DecisionResult {
   if (!validPrice) { nextActions.push("Enter the acquisition price to assess attractiveness."); if(!hardAvoid)result.verdict="Price needed — indicative ceiling only"; return result; }
   if(material) { result.verdict="Review material risk"; return result; }
   if(e.maxBuy===null) { result.verdict=f.maxBuy===null?"No viable bid in tested range":"Speculative only — no expected viable bid"; return result; }
-  if(v.currentBid>e.maxBuy) { result.verdict=f.maxBuy!==null && v.currentBid<=f.maxBuy?"Above target — speculative upside":"Above target price"; nextActions.push("Negotiate toward the expected acquisition ceiling."); return result; }
+  if(v.currentBid>e.maxBuy) { result.verdict=f.maxBuy!==null && v.currentBid<=f.maxBuy?"Above target — speculative upside":"Above target price"; nextActions[unknown?"push":"unshift"](`Your bid is ${money(v.currentBid-e.maxBuy)} above the expected acquisition limit of ${money(e.maxBuy)}. Negotiate below that limit or pass if the economics cannot be improved.`);
+    if(a.maxBuy!==null)nextActions.push(`For downside protection, target ${money(a.maxBuy)} or less.`); return result; }
   if(!hasMarket || confidence==="Low") { result.verdict="Worth investigating — verify market evidence"; return result; }
   if(unknown || (finite(input.dealerFit)&&input.dealerFit<55)) { result.verdict=result.opportunity==="Resilient"?"Worth investigating — verify key unknowns":"Worth investigating"; return result; }
   if(a.maxBuy===null||v.currentBid>a.maxBuy) { result.verdict="Worth investigating — sensitive to downside"; return result; }

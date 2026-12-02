@@ -486,12 +486,12 @@ export function MarketCompsTable({
               {row.original.trim || "Unavailable"}
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-1">
-              <span
+              {!reviewPeers && <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ${tierTone(row.original)}`}
               >
                 {tableRelationshipLabel(row.original)}
-              </span>
-              {(reviewPeers || row.original.included) && primaryIds.has(row.original.id) ? (
+              </span>}
+              {!reviewPeers && row.original.included && primaryIds.has(row.original.id) ? (
                 <span title="Close year and mileage, direct match, no capped mileage adjustment: used to set the primary price" className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-black text-emerald-800">
                   Primary pricing
                 </span>
@@ -552,7 +552,7 @@ export function MarketCompsTable({
           return (
             <div className="min-w-[100px]">
               <span className="whitespace-nowrap font-extrabold text-blue-700">
-                {reviewPeers ? (reviewById.has(row.original.id) ? formatMoney(reviewById.get(row.original.id)!.price) : "—") : formatMoney(
+                {reviewPeers ? (reviewById.has(row.original.id) ? formatMoney(Math.round(reviewById.get(row.original.id)!.price/100)*100) : "—") : formatMoney(
                   calculateAdjustedCompPrice({
                     comp: row.original,
                     targetMileage,
@@ -599,7 +599,7 @@ export function MarketCompsTable({
               <span title="Pricing relevance is based on vehicle equivalence and pricing-peer criteria. Open Details for the numerical match score and reasons." className={`inline-flex rounded-full px-2 py-1 text-[11px] font-black ${tone}`}>
                 {label}
               </span>
-              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? peer?.notes.join("; ") || (peer ? "Used in weighted estimate" : "Excluded or duplicate") : "Details explain why →"}</div>
+              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? (peer ? "Used in weighted estimate" : "Excluded or duplicate") : "Details explain why →"}</div>
             </div>
           );
         },

@@ -28,6 +28,7 @@ for(const file of process.argv.slice(2)){
     assert.equal(r.opportunity,meets(a)?"Resilient":meets(e)?"Promising / sensitive":meets(f)?"Speculative upside":"Economically unattractive",label+" ceiling/opportunity alignment");
     if(meets(e)&&!meets(a)&&!v.hasAvoidFlag&&input.condition.riskGrade!=="High/Avoid"){
       assert.ok(r.nextActions.some(x=>/downside/i.test(x)),label+" downside action must survive other uncertainty");
+      if(a.maxBuy!==null)assert.ok(r.nextActions.some(x=>x.includes(a.maxBuy!.toLocaleString("en-US"))),label+" guidance should name conservative ceiling");
     }
     if(!r.conditional)assert.ok(meets(a),label+" unconditional pursuit must meet adverse limit");
     tested++;

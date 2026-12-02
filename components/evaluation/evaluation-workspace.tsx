@@ -5,7 +5,8 @@ import { MarketClarification } from "@/components/evaluation/market-clarificatio
 import type { ClarificationResponses } from "@/lib/decision-engine/clarifications";
 import { acquisitionReview } from "@/lib/decision-engine/acquisition-review";
 import type { EngineInput } from "@/lib/decision-engine/v2";
-import type { MarketInput } from "@/lib/decision-engine/market-v2";
+import { estimateMarket, type MarketInput } from "@/lib/decision-engine/market-v2";
+import { MIN_REVIEW_SEARCH_MARKETS, reviewSearchCoverage, pricingMarketScope } from "@/lib/decision-engine/search-coverage";
 import { EngineComparison } from "@/components/evaluation/engine-comparison";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { defaultDealSources, dealSourceForValue, type DealSourceProfile } from "@/lib/deal-source-profiles";
@@ -2910,7 +2911,7 @@ export function EvaluationWorkspace({
             options?.searchStage === "expanded" ||
             options?.searchStage === "metro"
               ? 3
-              : marketCheckApiControls.minInitialRegions,
+              : process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? Math.max(MIN_REVIEW_SEARCH_MARKETS, marketCheckApiControls.minInitialRegions) : marketCheckApiControls.minInitialRegions,
           includeMarketLiquidity: !options?.mergeResults,
           preferTaxonomyFallback: options?.preferTaxonomyFallback === true,
           useTaxonomyFallbackTrim: options?.useTaxonomyFallbackTrim !== false,
@@ -3554,14 +3555,14 @@ export function EvaluationWorkspace({
     return outcome;
   }
 
-  async function expandMarketCheckSearch(searchOperationId?: string) {
+  async function expandMarketCheckSearch(searchOperationId?: string, maxRegions=3) {
     const searchedZips = new Set(marketCheckSearchMeta?.searchedZips || []);
 
     // Use the same expansion engine that powers the UI recommendations so the
     // automatic path cannot recommend markets that its own action cannot search.
     const nextRegions = getCompExpansionMarkets()
       .filter((market) => !searchedZips.has(market.zip))
-      .slice(0, 3)
+      .slice(0, maxRegions)
       .map((market, index) => ({
         market: market.market,
         zip: market.zip,
@@ -4845,15 +4846,15 @@ export function EvaluationWorkspace({
     : null;
   const hasLowCompConfidence = hasLimitedMarketEvidence;
 
-  async function improveCompSearch(isAutomatic = false) {
+  async function improveCompSearch(isAutomatic = false, coverageBudget = 0) {
     if (
       compSearchImproving ||
       marketCheckLoading ||
       autoDevDiscoveryLoading ||
-      (automaticCompSearchCompleted &&
+      (coverageBudget === 0 && automaticCompSearchCompleted &&
         !canContinueNationalSearch &&
         compSearchRecommendation.action !== "manual-review") ||
-      compSearchRecommendation.action === "complete"
+      (coverageBudget === 0 && compSearchRecommendation.action === "complete")
     ) {
       return;
     }
@@ -4872,6 +4873,12 @@ export function EvaluationWorkspace({
     let additionalMarketCheckCalls = 0;
 
     try {
+      if (coverageBudget > 0) {
+        setCompSearchImprovementStatus("Cross-checking nearby markets before finalizing the price range…");
+        const outcome=await expandMarketCheckSearch(searchOperationId,Math.min(coverageBudget,additionalMarketCheckBudget));
+        setCompSearchImprovementStatus(outcome ? "Regional cross-check finished. Review the combined market evidence." : "Regional cross-check could not complete. Review available evidence and search coverage.");
+        return;
+      }
       if (compSearchRecommendation.action === "manual-review") {
         setCompSearchImprovementStatus(
           "Automatic search finished. Review related vehicles or manually select any comp you believe belongs.",
@@ -4881,8 +4888,8 @@ export function EvaluationWorkspace({
       }
 
       let latestIncludedCount = compSummary.includedCount;
-      let latestPrimaryCount = compSummary.primaryCompCount || 0;
-      const countClosePeers = (candidates: MarketComp[]) => calculateCompSummary({
+      let latestPrimaryCount = primaryMarket?.closeCount ?? compSummary.primaryCompCount ?? 0;
+      const countClosePeers = (candidates: MarketComp[]) => primaryMarket ? estimateMarket({...engineReviewMarket,comps:candidates}).closeCount : calculateCompSummary({
         comps: candidates,
         targetMileage,
         targetYear: Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0) || null,
@@ -5302,12 +5309,18 @@ export function EvaluationWorkspace({
   const primaryReview = engineReviewRefined;
   const primaryMarket = primaryReview?.marketV2;
   const primaryDecision = primaryReview?.snapshot.decision;
+  const searchCoverage = reviewSearchCoverage(marketCheckSearchMeta?.searchedZips,compExpansionMarketsRemaining,primaryMarket?.closeCount??0);
+  const primaryMarketScope = primaryMarket ? pricingMarketScope(engineReviewMarket,primaryMarket).description : "";
+  const coverageDisclosure = primaryMarket ? `${searchCoverage.searched || "Unverified number of"} search areas checked. ${primaryMarketScope}` : "";
+
   const primaryMoney = (n: number | null | undefined) => n == null ? "—" : money(n);
   const primaryEvidenceText = primaryMarket ? `${primaryMarket.closeCount} close pricing peers · ${primaryMarket.count} unique pricing listings · ${primaryMarket.confidence} valuation confidence` : "";
   const primaryMarketAdvice = engineReviewInput.market.manualOverride ? "Dealer-entered resale estimate; independently verify it before relying on the result." : primaryMarket && primaryMarket.closeCount >= 4
     ? primaryMarket.confidence === "Low" ? "Close matches found, but asking prices vary or evidence is uneven. Investigate price differences before buying." : "Close matches support the estimate; asking prices are not completed sales."
     : "Few close matches. Confirm configuration or seek more relevant listings.";
-  const primaryVerdictTone = primaryDecision?.verdict === "Worth pursuing" ? "bg-emerald-100 text-emerald-800" : primaryDecision?.verdict.startsWith("Pass") ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800";
+  const negativeVerdict = !!primaryDecision && /^(Pass|Above target|No viable|Speculative only)/.test(primaryDecision.verdict);
+  const primaryVerdictTone = primaryDecision?.verdict === "Worth pursuing" ? "bg-emerald-100 text-emerald-800" : negativeVerdict ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800";
+  const primaryBannerTone=primaryDecision?.verdict==="Worth pursuing"?"border-emerald-200 bg-emerald-50/40":negativeVerdict?"border-red-200 bg-red-50/40":"border-amber-200 bg-amber-50/40";
 
   const liquidityInterpretation = (() => {
     if (!liquiditySoldMedian) {
@@ -5334,19 +5347,20 @@ export function EvaluationWorkspace({
   // have settled. The key prevents repeated provider calls on re-renders.
   useEffect(() => {
     if (activeStage !== "market" || !marketCheckSearchMeta || marketCheckLoading ||
-        evaluationRunning || compSearchImproving || compSearchHandedOff ||
+        evaluationRunning || compSearchImproving || autoDevDiscoveryLoading || compSearchHandedOff ||
         automaticCompSearchCompleted || !draftReady || !targetMileage ||
-        (primaryMarket ? primaryMarket.closeCount : compSummary.primaryCompCount || 0) >= 4 ||
-        compSearchRecommendation.action === "complete" ||
-        compSearchRecommendation.action === "manual-review") return;
+        (primaryMarket && searchCoverage.needsCrossCheck ? automaticMarketPassFinished : (
+          (primaryMarket ? primaryMarket.closeCount : compSummary.primaryCompCount || 0) >= 4 ||
+          compSearchRecommendation.action === "complete" ||
+          compSearchRecommendation.action === "manual-review"))) return;
     const key = [evaluationUsageId || vin || vehicleModel, targetMileage, marketCheckSearchMeta.searchStage].join(":");
     if (automaticMarketSearchKeyRef.current === key) return;
     automaticMarketSearchKeyRef.current = key;
-    void improveCompSearch(true);
+    void improveCompSearch(true,primaryMarket && searchCoverage.needsCrossCheck ? searchCoverage.extraMarketBudget : 0);
   // Runs when initial MarketCheck results finish; internal guards prevent repeat requests.
-  }, [activeStage, marketCheckLoading, evaluationRunning, compSearchImproving,
+  }, [activeStage, marketCheckLoading, evaluationRunning, compSearchImproving, autoDevDiscoveryLoading,
       marketCheckSearchMeta, compSearchHandedOff, automaticCompSearchCompleted,
-      compSummary.primaryCompCount, primaryMarket?.closeCount, draftReady, targetMileage]);
+      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage]);
 
   const compActionButtonLabels: Record<string, string> = {
     "expand-geography": "Search Additional Nearby Markets →",
@@ -6896,7 +6910,7 @@ export function EvaluationWorkspace({
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6">
               {primaryDecision ? <div className="space-y-4 text-sm">
                 <p className="font-black">{primaryDecision.verdict} · Overall evidence: {primaryDecision.confidence}</p>
-                <p>{primaryEvidenceText}. {primaryMarketAdvice}</p>
+                <p>{primaryEvidenceText}. {primaryMarketAdvice}</p><p>{coverageDisclosure}</p><p>Dealer fit: {dealerFitResult.label} ({dealerFitResult.score}/100). {dealerFitResult.reasons.join("; ")} {dealerFitResult.cautions.join("; ")}</p>
                 <p>Marketability: {primaryReview?.marketability.caution}</p>
                 <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr>{["Scenario","Resale","Other costs","Profit","Required profit","Max buy"].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{primaryDecision.scenarios.map(sc=><tr key={sc.name} className="border-t">{[sc.name,primaryMoney(sc.resale),primaryMoney(sc.additionalCosts),primaryMoney(sc.profit),primaryMoney(sc.requiredProfit),primaryMoney(sc.maxBuy)].map((v,i)=><td className="p-2" key={i}>{v}</td>)}</tr>)}</tbody></table></div>
                 <p className="text-xs text-slate-500">Illustrative scenarios, not calibrated probabilities.</p>
@@ -7999,6 +8013,7 @@ export function EvaluationWorkspace({
                             </div>
                           </details>
                         </div>
+                        {primaryMarket && <p className="mt-2 text-xs text-slate-500">{coverageDisclosure}</p>}
                         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
                           {(primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff) ? (
                             <>
@@ -8020,7 +8035,7 @@ export function EvaluationWorkspace({
                           <button
                             type="button"
                             onClick={() => void continueToVerdict()}
-                            disabled={verdictTransitioning}
+                            disabled={verdictTransitioning || Boolean(primaryMarket && searchCoverage.needsCrossCheck && !automaticMarketPassFinished && !compSearchHandedOff && !automaticCompSearchCompleted && draftReady && targetMileage && marketCheckSearchMeta)}
                             className="flex-1 rounded-lg border border-blue-200 bg-white px-4 py-2.5 text-xs font-black text-blue-700 transition hover:bg-blue-50 disabled:cursor-wait disabled:opacity-70"
                           >
                             {verdictTransitioning ? "Building Verdict…" : "Continue to Verdict →"}
@@ -8279,7 +8294,7 @@ export function EvaluationWorkspace({
                   </dl>
                 </article>
 
-                <article className={`flex h-full flex-col rounded-[20px] border p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)] ${primaryDecision ? "border-slate-200 bg-white" : decisionBannerTone}`}>
+                <article className={`flex h-full flex-col rounded-[20px] border p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)] ${primaryDecision ? primaryBannerTone : decisionBannerTone}`}>
                   <div className="flex items-start justify-between gap-3">
                     <h2 className="text-base font-black text-slate-950">Lot Logic Verdict</h2>
                     <span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict : <>{lotLogicIcon}{lotLogicLabel}</>}</span>
@@ -8313,11 +8328,11 @@ export function EvaluationWorkspace({
                     </div>
                   </div>
                   {primaryDecision ? <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5">
-                    <p className="font-bold">{primaryEvidenceText}</p><p>{primaryMarketAdvice}</p>
+                    <p className="font-bold">{primaryEvidenceText}</p><p>{primaryMarketAdvice}</p><p className="mt-1 text-slate-500">{coverageDisclosure}</p>
                     <p className="mt-2">Planning resale range: <strong>{primaryMoney(primaryDecision.scenarios[2]?.resale)}–{primaryMoney(primaryDecision.scenarios[0]?.resale)}</strong></p>
-                    <p>Expected max buy: <strong>{primaryMoney(primaryDecision.expectedCeiling)}</strong> · Conservative: <strong>{primaryMoney(primaryDecision.adverseCeiling)}</strong></p>
+                    <div className="mt-2 grid grid-cols-2 gap-2"><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Expected max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.expectedCeiling)}</strong></div><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Conservative max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.adverseCeiling)}</strong></div></div>
                     <p>Adverse profit: <strong>{primaryMoney(primaryDecision.scenarios[2]?.profit)}</strong></p>
-                    <p className="mt-2 font-semibold">{primaryDecision.nextActions[0]}</p>
+                    <p className="mt-2 font-semibold">{primaryDecision.nextActions[0]}</p>{hasLimitedDealerFit && <p className="mt-1 text-slate-600">Dealer fit: {dealerFitResult.label}. {dealerFitResult.cautions[0] || dealerFitResult.reasons[0] || "Check this vehicle against your inventory strategy."}</p>}
                   </div> : provisionalFallbackPricing && hasEvaluationData ? (
                     <div role="note" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs font-semibold leading-5 text-amber-900">
                       <span className="font-black">Market pricing needs verification.</span>{" "}
