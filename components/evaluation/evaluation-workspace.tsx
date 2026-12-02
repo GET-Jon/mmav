@@ -815,10 +815,10 @@ export function EvaluationWorkspace({
       ? initialSavedPayload.comps
       : initialComps,
   );
-  const [refinementEvents, setRefinementEvents] = useState<RefinementEvent[]>(
+  const [refinementEvents, setRefinementEvents] = useState<(RefinementEvent & { origin?: "automatic" | "manual" })[]>(
     initialSavedPayload?.refinementEvents || [],
   );
-  const pendingRefinementRef = useRef<{ before: RefinementSnapshot; action: "search" | "selection" } | null>(null);
+  const pendingRefinementRef = useRef<{ before: RefinementSnapshot; action: "search" | "selection"; origin?: "automatic" | "manual" } | null>(null);
   const refinementErrorRef = useRef<string | null>(null);
   const [refinementTracking, setRefinementTracking] = useState(false);
 
@@ -1646,10 +1646,10 @@ export function EvaluationWorkspace({
   const latestRefinementSnapshotRef = useRef(refinementSnapshot);
   latestRefinementSnapshotRef.current = refinementSnapshot;
 
-  function beginRefinement(action: "search" | "selection") {
+  function beginRefinement(action: "search" | "selection", origin: "automatic" | "manual" = "manual") {
     if (pendingRefinementRef.current) return;
     refinementErrorRef.current = null;
-    pendingRefinementRef.current = { before: latestRefinementSnapshotRef.current, action };
+    pendingRefinementRef.current = { before: latestRefinementSnapshotRef.current, action, origin };
     setRefinementTracking(true);
   }
 
@@ -1661,7 +1661,7 @@ export function EvaluationWorkspace({
     setRefinementTracking(false);
     const event = buildRefinementEvent(pending.before, latestRefinementSnapshotRef.current, pending.action, refinementErrorRef.current || undefined);
     refinementErrorRef.current = null;
-    setRefinementEvents(previous => [event, ...previous].slice(0, 30));
+    setRefinementEvents(previous => [{...event, origin: pending.origin}, ...previous].slice(0, 30));
   }, [refinementTracking, marketCheckLoading, autoDevDiscoveryLoading, compSearchImproving, comps, compSummary, marketCheckSearchMeta]);
 
   function downloadCompAudit() {
@@ -4860,7 +4860,7 @@ export function EvaluationWorkspace({
       return;
     }
 
-    beginRefinement("search");
+    beginRefinement("search", isAutomatic ? "automatic" : "manual");
     setCompSearchHandedOff(true);
     // Keep the search dialog visible so progress and results are not hidden.
     setCompSearchImprovementStatus("Preparing the next comparison search…");
@@ -7771,7 +7771,7 @@ export function EvaluationWorkspace({
                         <>
                           <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-4">
                             <div className="text-sm font-black text-slate-950">{conditionAnalysis.issues.filter((issue) => issue.includeInValuation).length} issue{conditionAnalysis.issues.filter((issue) => issue.includeInValuation).length === 1 ? "" : "s"} identified</div>
-                            <div className="mt-1 text-xs font-semibold text-slate-500">Planning reserve ≈ {money(getEffectiveConditionPlanningEstimate())}</div>
+                            <div className="mt-3 rounded-lg border border-violet-200 bg-white px-3 py-3"><div className="text-xs font-bold text-violet-800">Total planning reserve</div><div className="mt-1 text-3xl font-black tracking-tight text-violet-800 tabular-nums">≈ {money(getEffectiveConditionPlanningEstimate())}</div><p className="mt-1 text-[11px] font-medium text-slate-600">Included in your all-in cost</p></div>
 
                             {conditionAnalysis.issues.filter((issue) => issue.includeInValuation).length ? (
                               <div className="mt-3 space-y-1.5">
@@ -7871,11 +7871,12 @@ export function EvaluationWorkspace({
                 <div className="mt-4">
                   <div className="text-sm font-bold text-slate-700">
                     {conditionReviewStatus === "issues"
-                      ? `${conditionAnalysis?.issues.filter((issue) => issue.includeInValuation).length || 0} reviewed issue${(conditionAnalysis?.issues.filter((issue) => issue.includeInValuation).length || 0) === 1 ? "" : "s"} · ≈ ${money(getEffectiveConditionPlanningEstimate())} reserve`
+                      ? `${conditionAnalysis?.issues.filter((issue) => issue.includeInValuation).length || 0} reviewed issue${(conditionAnalysis?.issues.filter((issue) => issue.includeInValuation).length || 0) === 1 ? "" : "s"}`
                       : conditionReviewStatus === "unknown"
                         ? "Condition unknown · final verdict will require review"
                         : "No material issues apparent"}
                   </div>
+                  {conditionReviewStatus === "issues" && <div className="mt-3 rounded-lg border border-violet-200 bg-violet-50/40 px-3 py-3"><div className="text-xs font-bold text-violet-800">Total planning reserve</div><div className="mt-1 text-2xl font-black tracking-tight text-violet-800 tabular-nums">≈ {money(getEffectiveConditionPlanningEstimate())}</div><p className="mt-1 text-[11px] text-slate-600">Included in your all-in cost</p></div>}
                   <div className="mt-4 inline-flex rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Condition reviewed ✓</div>
                 </div>
               ) : vehicleStepConfirmed ? (
@@ -8022,7 +8023,14 @@ export function EvaluationWorkspace({
                           </details>
                         </div>
                         {primaryMarket && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer text-blue-700">{searchCoverage.searched} search areas checked</summary>{coverageDisclosure}</details>}
-                        {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs"><summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search incomplete":"Search updated"} · {lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · {lastSearch.primaryDelta===0?"No new close peers":`${lastSearch.primaryDelta>0?"+":""}${lastSearch.primaryDelta} close peers`}</summary><div className="mt-2 space-y-1 text-slate-600"><p>{lastSearch.newUnique} new candidates · {lastSearch.newRegions.length} new search areas</p><p>Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)}</p><p>Pricing confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>{lastSearch.primaryDelta===0&&<p>More listings do not necessarily provide stronger evidence.</p>}{lastSearch.error&&<p>{lastSearch.error}</p>}</div></details>}
+                        {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                          <summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search incomplete":lastSearch.beforeSelected===0?"Initial market search complete":lastSearch.origin==="automatic"?"Automatic search expanded":lastSearch.origin==="manual"?"Your search updated":"Previous search updated"} · {lastSearch.beforeSelected===0?`${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} close peers`:`${lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}${lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · ${lastSearch.primaryDelta===0?"No new close peers":(lastSearch.primaryDelta>0?"+":"")+lastSearch.primaryDelta+" close peers"}`}</summary>
+                          <div className="mt-2 space-y-1 text-slate-600">
+                            {lastSearch.origin==="automatic"&&<p>Lot Logic automatically checked additional market evidence. No dealer action was required.</p>}
+                            {lastSearch.beforeSelected===0?<><p>{lastSearch.afterSelected} pricing listings qualified during initial market analysis.</p><p>Retail: {primaryMoney(lastSearch.afterRetail)} · Pricing confidence: {lastSearch.afterConfidence}</p></>:<><p>{lastSearch.newUnique} new candidates · {lastSearch.newRegions.length} new search areas</p><p>Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)}</p><p>Pricing confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>{lastSearch.primaryDelta===0&&<p>More listings do not necessarily provide stronger evidence.</p>}</>}
+                            {lastSearch.error&&<p>{lastSearch.error}</p>}
+                          </div>
+                        </details>}
                         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
                           {(primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff) ? (
                             <>
