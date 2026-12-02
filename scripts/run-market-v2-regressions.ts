@@ -129,3 +129,17 @@ assert.ok(!recovered.peers.some(p=>p.id==="conflicting-engine"||p.id==="hard-con
 assert.equal(recovered.confidence,"Low");
 assert.ok(recovered.diagnostics!.closeWeightShare>=1/1.65-1e-9);
 console.log("Listing-title recovery, conflicting-engine exclusion and directional-weight cap passed.");
+
+// Manufacturer-backed scope: 2019 Camry FWD is the unique 2WD configuration;
+// do not upgrade ambiguous 2WD on a model/year without a registered fact.
+const camryBase={make:"Toyota",model:"Camry",year:2019,trim:"XSE",drive:"2wd",cylinders:4};
+const camryComp=(id:string,patch:Partial<MarketComp>={}):MarketComp=>comp(id,{model:"Toyota Camry",trim:"XSE",equivalenceTier:"near",equivalenceReasons:["drivetrain specificity incomplete: 2wd vs fwd"],marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD",cylinders:4},...patch});
+const camryPeers=Array.from({length:9},(_,i)=>camryComp("camry"+i,{askingPrice:18000+i*100}));
+const camryResult=run([...camryPeers,camryComp("v6",{marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD",cylinders:6}}),camryComp("other-reason",{equivalenceReasons:["drivetrain specificity incomplete: 2wd vs fwd","transmission differs"]}),camryComp("unknown-engine",{marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"}})],camryBase);
+assert.equal(camryResult.closeCount,9);
+assert.ok(!camryResult.peers.some(p=>p.id==="v6"||p.id==="other-reason"));
+assert.ok(!camryResult.peers.find(p=>p.id==="unknown-engine")?.close);
+assert.equal(run(camryPeers.map(c=>({...c,year:2020})),{...camryBase,year:2020}).closeCount,0);
+assert.equal(run(camryPeers.map(c=>({...c,model:"Toyota Tacoma"})),{...camryBase,model:"Tacoma"}).closeCount,0);
+assert.equal(run([camryComp("excluded",{dealerDecision:"exclude"})],camryBase).count,0);
+console.log("Camry documented drivetrain recovery, year scope, engine and exclusion safeguards passed.");

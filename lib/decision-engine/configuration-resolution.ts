@@ -3,24 +3,26 @@
  */
 import { canonicalDrivetrain, normalizeVehicleText } from "../marketcheck/vehicle-identity";
 export const CRV_2019_SOURCE="https://hondanews.com/en-US/honda-automobiles/releases/2019-cr-v-specifications-features";
+export const CAMRY_2019_SOURCE="https://pressroom.toyota.com/get-a-grip-toyota-introduces-new-camry-and-avalon-all-wheel-drive-sedans/";
 type Vehicle={make?:string;model?:string;year:number;drive?:string|null;trim?:string|null};
+type ConfigurationFact={make:string;models:readonly string[];years:readonly number[];twoWheelDrive:"fwd"|"rwd";source:string;label:string;trimAliases?:Readonly<Record<string,string>>};
+// US-market manufacturer facts, not inferred from asking prices or listing frequency.
+// A new fact must be supported by manufacturer documentation and scoped to model/year.
+const configurationFacts:readonly ConfigurationFact[]=[
+  {make:"honda",models:["cr v","honda cr v"],years:[2019],twoWheelDrive:"fwd",source:CRV_2019_SOURCE,label:"2019 Honda CR-V",trimAliases:{"ex l ex l navi":"EX-L","ex l navi":"EX-L","ex l with navigation":"EX-L","ex l navigation":"EX-L","ex l ex l navigation":"EX-L"}},
+  {make:"toyota",models:["camry","toyota camry"],years:[2018,2019],twoWheelDrive:"fwd",source:CAMRY_2019_SOURCE,label:"2018–2019 Toyota Camry"},
+];
 export function resolvePricingConfiguration(v:Vehicle){
-  const drive=canonicalDrivetrain(v.drive);
-  const trim=v.trim;
-  const notes:string[]=[];
-  // US 2019 CR-V: Honda offered FWD and AWD; navigation was optional equipment on EX-L.
-  // Scope deliberately limited to documented model/year. Raw descriptions are never overwritten.
-  const documented=normalizeVehicleText(v.make)==="honda"&&["cr v","honda cr v"].includes(normalizeVehicleText(v.model))&&v.year===2019;
+  const drive=canonicalDrivetrain(v.drive),trim=v.trim,notes:string[]=[];
+  const fact=configurationFacts.find(f=>f.make===normalizeVehicleText(v.make)&&f.models.includes(normalizeVehicleText(v.model))&&f.years.includes(v.year));
   let resolvedDrive=drive,resolvedTrim=trim;
-  if(documented&&drive==="2wd"){
-    resolvedDrive="fwd";
-    notes.push("FWD inferred from reported 2WD and documented 2019 Honda CR-V drivetrain offerings.");
+  if(fact&&drive==="2wd"){
+    resolvedDrive=fact.twoWheelDrive;
+    notes.push(`${fact.twoWheelDrive.toUpperCase()} inferred from reported 2WD and documented ${fact.label} drivetrain offerings.`);
   }
-  if(documented&&["ex l ex l navi","ex l navi","ex l with navigation","ex l navigation","ex l ex l navigation"].includes(normalizeVehicleText(trim))){
-    resolvedTrim="EX-L";
-    notes.push("EX-L core trim resolved; optional navigation equipment remains unverified and no premium is assumed.");
-  }
-  return {drive:resolvedDrive,trim:resolvedTrim,notes,source:notes.length?CRV_2019_SOURCE:null,documented};
+  const alias=fact?.trimAliases?.[normalizeVehicleText(trim)];
+  if(alias){resolvedTrim=alias;notes.push("EX-L core trim resolved; optional navigation equipment remains unverified and no premium is assumed.");}
+  return {drive:resolvedDrive,trim:resolvedTrim,notes,source:notes.length?fact?.source??null:null,documented:!!fact,fact};
 }
 
 /** Recover a more specific reported trim from the original listing title.

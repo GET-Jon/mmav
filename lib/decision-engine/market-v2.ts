@@ -48,7 +48,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const fuel=canonicalFuelType(details?.fuelType);
     const candidateConfig=resolvePricingConfiguration({make:input.make,model:c.model,year:c.year,drive:details?.drivetrain,trim:c.trim});
     // Only apply candidate rules when the subject is in the same documented model scope.
-    const scoped=targetConfig.documented&&candidateConfig.documented;
+    const scoped=!!targetConfig.fact&&targetConfig.fact===candidateConfig.fact;
     let candidateTrim=scoped?candidateConfig.trim:c.trim;
     const candidateCylinders=details?.identityVerification?.cylinders??details?.cylinders;
     const engineConflict=!!input.cylinders&&!!candidateCylinders&&input.cylinders!==candidateCylinders;
@@ -62,7 +62,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const trimMatch=!!targetTrim&&exactTrim(candidateTrim)===targetTrim;
     // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
     // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
-    if(scoped&&identity==="near"&&trimMatch&&targetDrive==="fwd"&&drive==="fwd"&&
+    if(scoped&&identity==="near"&&trimMatch&&!engineConflict&&(!input.cylinders||candidateCylinders===input.cylinders)&&targetDrive==="fwd"&&drive==="fwd"&&
       c.equivalenceReasons?.length===1&&/^drivetrain specificity incomplete: (2wd vs fwd|fwd vs 2wd)$/i.test(c.equivalenceReasons[0])&&
       (canonicalDrivetrain(input.drive)==="2wd"||canonicalDrivetrain(details?.drivetrain)==="2wd")){
       identity="direct";

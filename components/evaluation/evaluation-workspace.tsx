@@ -770,6 +770,13 @@ function deriveEvaluationStage(payload?: SavedEvaluationPayload | null): Evaluat
 }
 
 
+function VerdictMetricIcon({kind}:{kind:"cost"|"sale"|"profit"}){
+  const color=kind==="cost"?"text-slate-600":kind==="sale"?"text-blue-700":"text-emerald-700";
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={`mx-auto mb-1 size-6 ${color}`}>
+    {kind==="cost"?<><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 7V5a2 2 0 0 1 2-2h12v3M16 12h5v4h-5a2 2 0 0 1 0-4Z"/></>:kind==="sale"?<><path d="M20 13 11 22 2 13V3h10l8 8a1.4 1.4 0 0 1 0 2Z"/><circle cx="7" cy="8" r="1.5"/></>:<><path d="m3 17 6-6 4 4 8-9M15 6h6v6"/><path d="M3 21h18"/></>}
+  </svg>;
+}
+
 export function EvaluationWorkspace({
   initialSavedEvaluationId = null,
   initialSavedPayload = null,
@@ -6561,24 +6568,16 @@ export function EvaluationWorkspace({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="px-6 py-5">
                 <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
-                  <div className="text-[10px] font-black uppercase tracking-[0.09em] text-blue-600">Comparison search</div>
-                  <div className="mt-1 text-base font-black text-slate-950">
-                    {compSearchImproving ? "Searching for better matches…" : (compSummary.primaryCompCount || 0) >= 4 ? "Close pricing matches found" : compSearchRecommendation.action === "manual-review" || compSearchRecommendation.action === "complete" ? "Review the market evidence" : "More close matches needed"}
+                  <div className="flex items-center justify-between gap-2"><div className="text-[10px] font-black uppercase tracking-[0.09em] text-blue-600">Comparison search</div>{!compSearchImproving&&primaryMarket&&<span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-slate-700">{primaryMarket.confidence} confidence</span>}</div>
+                  <div className="mt-1 text-base font-black text-slate-950" aria-live="polite">
+                    {compSearchImproving ? "Searching for better matches…" : lastSearch?.status==="failed" ? "Search incomplete" : lastSearch ? "Search results" : "Review market evidence"}
                   </div>
-                  <p className="mt-2 text-sm font-semibold text-slate-700">
-                    {compSummary.primaryCompCount || 0} close pricing matches · {compSummary.includedCount} related listings selected
-                  </p>
-                  <p className="mt-1 text-xs font-medium leading-5 text-slate-600">
-                    {compSearchImproving
-                      ? compSearchImprovementStatus || "Checking additional market evidence."
-                      : compSearchRecommendation.action === "discovered-markets"
-                        ? automaticMarketPassFinished ? `Automatic search finished. ${remainingNationalMarketCount} additional market${remainingNationalMarketCount === 1 ? "" : "s"} available if you want to search further.` : `${remainingNationalMarketCount} identified market${remainingNationalMarketCount === 1 ? "" : "s"} remain to check.`
-                        : compSearchRecommendation.action === "manual-review" || compSearchRecommendation.action === "complete"
-                          ? allReturnedModelsRejected
-                            ? `MarketCheck returned ${compReturnedListings} listings, but model matching rejected all of them. This is not evidence that no comparable vehicles exist. Review the provider model names under Manual search controls, or continue to an unpriced review.`
-                            : "Automatic search is complete; no further identified markets are queued. You can review manual search controls or continue with the stated confidence."
-                          : compSearchRecommendation.reason}
-                  </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2" aria-live="polite">
+                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Close pricing peers</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.closeCount??compSummary.primaryCompCount??0}</div>{!compSearchImproving&&lastSearch&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.primaryDelta===0?"No new close peers":`${lastSearch.primaryDelta>0?"+":""}${lastSearch.primaryDelta} net change`}</p>}</div>
+                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Pricing listings used</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.count??compSummary.includedCount}</div>{!compSearchImproving&&lastSearch&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} net change</p>}</div>
+                  </div>
+                  {!compSearchImproving&&lastSearch&&<div className="mt-2 text-xs font-semibold text-slate-600">{lastSearch.origin==="automatic"?"Automatic search":lastSearch.origin==="manual"?"Your search":"Previous search"} · {lastSearch.beforeSelected===0?"Initial results":`${lastSearch.newUnique} new candidates · ${lastSearch.newRegions.length} new search areas`}</div>}
+                  {compSearchImproving?<p className="mt-2 text-xs font-medium text-slate-600">{compSearchImprovementStatus||"Checking additional market evidence."}</p>:<details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Search result details</summary>{lastSearch&&lastSearch.beforeSelected>0&&<p className="mt-1">Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)} · Confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>}<p className="mt-1">{compSearchRecommendation.action==="discovered-markets"?`${remainingNationalMarketCount} additional markets available.`:compSearchRecommendation.reason}</p>{allReturnedModelsRejected&&<p>Provider listings were returned but rejected by model matching; this does not establish that no comparable vehicles exist.</p>}</details>}
                   {!compSearchImproving && compSearchImprovementStatus && compSearchImprovementStatus.toLowerCase().includes("failed") ? (
                     <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{compSearchImprovementStatus}</p>
                   ) : null}
@@ -8323,6 +8322,7 @@ export function EvaluationWorkspace({
                       disabled={!hasEvaluationData}
                       className="rounded-xl bg-white/60 px-3 py-3 text-center transition hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-default disabled:bg-white/30 sm:bg-transparent sm:px-0 sm:py-0 sm:hover:bg-white/40"
                     >
+                      <VerdictMetricIcon kind="cost"/>
                       <div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">
                         All-In Cost
                       </div>
@@ -8336,11 +8336,11 @@ export function EvaluationWorkspace({
                       ) : null}
                     </button>
                     <div className="rounded-xl bg-white/45 px-3 py-3 sm:bg-transparent sm:px-0 sm:py-0">
-                      <div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">Sale Estimate</div>
+                      <VerdictMetricIcon kind="sale"/><div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">Sale Estimate</div>
                       <div className="mt-1.5 whitespace-nowrap text-[22px] font-black leading-none tracking-[-0.035em] text-slate-950 sm:mt-2 sm:text-[25px]">{primaryReview ? primaryMoney(primaryReview.snapshot.retail) : compSummary.includedCount > 0 && finalTargetUsed > 0 ? money(finalTargetUsed) : "—"}</div>
                     </div>
                     <div className="rounded-xl bg-white/45 px-3 py-3 sm:bg-transparent sm:px-0 sm:py-0">
-                      <div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">Estimated Profit</div>
+                      <VerdictMetricIcon kind="profit"/><div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">Estimated Profit</div>
                       <div className={`mt-1.5 whitespace-nowrap text-[22px] font-black leading-none tracking-[-0.035em] sm:mt-2 sm:text-[25px] ${(primaryReview ? primaryReview.snapshot.profit ?? 0 : valuation.expectedGrossProfit) >= 0 ? "text-emerald-700" : "text-red-700"}`}>{primaryReview ? primaryMoney(primaryReview.snapshot.profit) : hasAcquisitionPrice && compSummary.includedCount > 0 ? money(valuation.expectedGrossProfit) : "—"}</div>
                     </div>
                   </div>
