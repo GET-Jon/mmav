@@ -17,6 +17,11 @@ import {
 import type { Assumptions } from "@/types/assumptions";
 import type { MarketComp } from "@/types/comps";
 
+function pricingReason(reason:string){
+  const labels:Record<string,string>={not_auto_eligible:"Not eligible under the vehicle qualification rules",identity_not_direct_or_near:"Vehicle identity is not a direct or related pricing match",engine_cylinder_conflict:"Engine cylinder count differs from the subject",material_identity_conflict:"Material vehicle configuration differs",quality_below_minimum:"Listing quality below minimum threshold",drive_conflict:"Drivetrain differs from the subject",fuel_conflict:"Fuel type differs from the subject",configuration_unverified:"Material configuration not fully confirmed",trim_not_exact:"Trim is not an exact confirmed match",mileage_gap_over_20000:"Mileage differs by more than 20,000 miles",mileage_capped:"Mileage adjustment was capped",mileage_not_normal:"Mileage adjustment has reduced reliability",dealer_excluded:"Excluded by dealer",higher_weight_duplicate_retained:"Duplicate listing; stronger copy retained",higher_weight_or_earlier_duplicate_retained:"Duplicate listing; another copy retained",confirmed_pickup_configuration_conflict:"Confirmed cab or bed configuration differs",confirmed_pickup_configuration_unverified:"Comparable cab or bed configuration could not be verified",year_not_exact:"Different model year",identity_not_direct:"Related rather than direct vehicle identity"};
+  return labels[reason]||reason.replaceAll("_"," ");
+}
+
 function formatMoney(value: number) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -187,11 +192,12 @@ function scoreImpactRows(comp: MarketComp) {
 function CompFitExplanation({
   comp,
   targetMileage,
-  assumptions,
+  assumptions, subjectTrim, pricingClose,
 }: {
   comp: MarketComp;
   targetMileage: number;
   assumptions: Assumptions;
+  subjectTrim?: string; pricingClose?: boolean;
 }) {
   const factors = comp.marketCheckDetails?.compFitFactors;
   const targetYear = comp.marketCheckDetails?.targetYear;
@@ -213,7 +219,7 @@ function CompFitExplanation({
           </div>
           <div className="mt-2 text-xl font-black text-slate-950">
             {rejected ? "Not suitable for pricing" :
-              comp.equivalenceTier === "direct" ? "Same vehicle configuration" :
+              comp.equivalenceTier === "direct" ? (pricingClose===false||subjectTrim===""?"Core vehicle identity aligned — pricing match unverified":"Same vehicle configuration") :
               comp.equivalenceTier === "near" ? "Related vehicle — different trim or configuration" :
               "Supporting market evidence"}
           </div>
@@ -380,7 +386,7 @@ export function MarketCompsTable({
   onToggleIncluded,
   maxVisibleRows,
   primaryCompIds = [],
-  reviewPeers,
+  reviewPeers, reviewTrace, subjectTrim,
 }: {
   comps: MarketComp[];
   targetMileage: number;
@@ -389,6 +395,8 @@ export function MarketCompsTable({
   onToggleIncluded: (id: string) => void;
   maxVisibleRows?: number;
   primaryCompIds?: string[];
+  reviewTrace?: import("@/lib/decision-engine/market-v2").MarketTrace[];
+  subjectTrim?: string;
   reviewPeers?: import("@/lib/decision-engine/market-v2").MarketEstimate["peers"];
 }) {
   const [sorting, setSorting] = useState<SortingState>([
@@ -428,6 +436,7 @@ export function MarketCompsTable({
     }
   }
 
+  const traceById=useMemo(()=>{const map=new Map<string,string[]>();for(const row of reviewTrace||[]){map.set(row.id,[...(map.get(row.id)||[]),...row.reasons]);}return map;},[reviewTrace]);
   const reviewById = useMemo(()=>new Map(reviewPeers?.map(p=>[p.id,p])),[reviewPeers]);
   const primaryIds = useMemo(() => new Set(primaryCompIds), [primaryCompIds]);
 
@@ -600,7 +609,7 @@ export function MarketCompsTable({
               <span title="Pricing relevance is based on vehicle equivalence and pricing-peer criteria. Open Details for the numerical match score and reasons." className={`inline-flex rounded-full px-2 py-1 text-[11px] font-black ${tone}`}>
                 {label}
               </span>
-              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? (peer ? "Used in weighted estimate" : "Excluded or duplicate") : "Details explain why →"}</div>
+              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? (peer ? "Used in weighted estimate" : "See exclusion reason →") : "Details explain why →"}</div>
             </div>
           );
         },
@@ -747,8 +756,10 @@ export function MarketCompsTable({
 
             <div className="max-h-[calc(90vh-92px)] overflow-y-auto px-6 py-5">
               {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from listing title</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
+              {reviewTrace&&<section className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4"><div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Actual pricing qualification</div><h3 className="mt-1 font-black">{reviewById.get(selectedComp.id)?.close?"Close pricing peer":reviewById.has(selectedComp.id)?"Directional pricing evidence":"Not used in valuation"}</h3><ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-slate-700">{[...new Set([...(traceById.get(selectedComp.id)||[]),...(selectedComp.equivalenceReasons||[]).filter(r=>r!=="vehicle identity aligned")])].map(r=><li key={r}>{pricingReason(r)}</li>)}</ul></section>}
               <CompFitExplanation
                 comp={selectedComp}
+                subjectTrim={subjectTrim} pricingClose={reviewPeers?reviewById.get(selectedComp.id)?.close===true:undefined}
                 targetMileage={targetMileage}
                 assumptions={assumptions}
               />

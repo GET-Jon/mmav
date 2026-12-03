@@ -153,3 +153,13 @@ assert.equal(suffix.closeCount,0);
 assert.ok(suffix.peers[0].notes.some(n=>n.includes('suffix "SA" is unverified')));
 assert.equal(run([{...derivativeComp,trim:"M Sport"}],derivativeInput).closeCount,0);
 assert.equal(run([{...derivativeComp,marketCheckDetails:{fuelType:"Gasoline",drivetrain:"RWD",cylinders:4}}],derivativeInput).count,0);
+
+const configuredTruck=comp("truck",{model:"Ford F-150",trim:"XLT",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"4WD",cylinders:8,heading:"2019 Ford F-150 XLT SuperCrew 5.5 ft bed"}});
+const truckInput={make:"Ford",model:"F-150",trim:"XLT",drive:"4WD",cylinders:8,confirmedConfiguration:{trim:"XLT",cab:"crew",bed:"5.5"}};
+assert.equal(run([configuredTruck],truckInput).closeCount,1);
+assert.equal(run([configuredTruck],{...truckInput,confirmedConfiguration:{...truckInput.confirmedConfiguration,cab:"regular"}}).count,0);
+assert.equal(run([configuredTruck],{...truckInput,confirmedConfiguration:{...truckInput.confirmedConfiguration,bed:"8"}}).count,0);
+assert.equal(run([{...configuredTruck,marketCheckDetails:{...configuredTruck.marketCheckDetails,heading:"Ford F-150 XLT"}}],truckInput).closeCount,0);
+assert.equal(run([{...configuredTruck,trim:"XL"}],truckInput).closeCount,0);
+assert.equal(run([{...configuredTruck,dealerDecision:"exclude"}],truckInput).count,0);
+console.log("Dealer-confirmed pickup configuration safeguards passed.");
