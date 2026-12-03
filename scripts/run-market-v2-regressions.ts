@@ -174,7 +174,12 @@ const beforeConfig={trim:"",cab:"",bed:"",cylinders:"8",drivetrain:"4WD"};
 const afterConfig={...beforeConfig,cab:"regular",bed:"6"};
 assert.deepEqual(configurationSources(beforeConfig,afterConfig),{trim:"unknown",cab:"dealer-confirmed",bed:"dealer-confirmed",cylinders:"reported",drivetrain:"reported"});
 assert.equal(configurationSources(afterConfig,{...afterConfig,cab:""},configurationSources(beforeConfig,afterConfig)).cab,"unknown");
-console.log("Configuration provenance and mismatch explanations passed.");
+const reportedHybrid={trim:"XLE HV",cab:"",bed:"",cylinders:"4",drivetrain:"4wd"};
+assert.deepEqual(configurationSources(reportedHybrid,reportedHybrid,{},false,true,["trim"]),{trim:"dealer-confirmed",cab:"unknown",bed:"unknown",cylinders:"reported",drivetrain:"reported"});
+const repeated=configurationSources(reportedHybrid,reportedHybrid,{},false,true,["trim"]);
+assert.deepEqual(configurationSources(reportedHybrid,reportedHybrid,repeated,true,true,["trim"]),repeated);
+assert.equal(configurationSources(reportedHybrid,{...reportedHybrid,trim:""},repeated,true,true,["trim"]).trim,"unknown");
+console.log("Configuration provenance, unchanged confirmation and mismatch explanations passed.");
 
 // Shared propulsion safeguards across manufacturers and provider representations.
 import { resolvePowertrain, canonicalFuelType } from "../lib/marketcheck/vehicle-identity";

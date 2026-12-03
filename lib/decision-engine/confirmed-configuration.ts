@@ -3,8 +3,8 @@ import type { MarketComp } from "../../types/comps";
 export type ConfigurationField = "trim"|"cylinders"|"drivetrain"|"cab"|"bed";
 export type ConfigurationSources = Partial<Record<ConfigurationField,"reported"|"dealer-confirmed"|"unknown"|"legacy-unverified">>;
 export type ConfirmedConfiguration = { trim?: string; cab?: string; bed?: string; sources?: ConfigurationSources };
-export function configurationSources(before:Record<ConfigurationField,string>,after:Record<ConfigurationField,string>,previous:ConfigurationSources={},hasLegacyConfirmation=false,vinDecoded=true):ConfigurationSources {
-  return Object.fromEntries((Object.keys(after) as ConfigurationField[]).map(key=>[key,!after[key]?"unknown":before[key]!==after[key]?"dealer-confirmed":previous[key]||(key==="cab"||key==="bed"?"dealer-confirmed":hasLegacyConfirmation?"legacy-unverified":vinDecoded?"reported":"dealer-confirmed")]));
+export function configurationSources(before:Record<ConfigurationField,string>,after:Record<ConfigurationField,string>,previous:ConfigurationSources={},hasLegacyConfirmation=false,vinDecoded=true, explicitlyConfirmed: readonly ConfigurationField[]=[]):ConfigurationSources {
+  return Object.fromEntries((Object.keys(after) as ConfigurationField[]).map(key=>[key,!after[key]?"unknown":before[key]!==after[key]||explicitlyConfirmed.includes(key)?"dealer-confirmed":previous[key]||(key==="cab"||key==="bed"?"dealer-confirmed":hasLegacyConfirmation?"legacy-unverified":vinDecoded?"reported":"dealer-confirmed")]));
 }
 /** Only explicit listing labels count. Absence is uncertainty, not a match. */
 export function compareConfirmedPickupConfiguration(target:ConfirmedConfiguration,comp:MarketComp) {

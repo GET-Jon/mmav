@@ -1867,7 +1867,7 @@ export function EvaluationWorkspace({
   const isPickup=/pickup|truck/i.test(decodedVehicle?.bodyClass||manualVehicle.bodyClass||"");
   function openConfigurationDialog(){setCompMarketEditorOpen(false);setConfigurationDialogOpen(true);}
   function applyConfiguration(values:ConfigurationValues){
-    const sources=configurationSources(configurationValues,values,confirmedConfiguration?.sources,!!confirmedConfiguration,!!decodedVehicle);
+    const sources=configurationSources(configurationValues,values,confirmedConfiguration?.sources,!!confirmedConfiguration,!!decodedVehicle,isPickup?["trim","cab","bed"]:["trim"]);
     const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,cab:values.cab,bed:values.bed,sources};
     pendingConfigurationReassessment.current=primaryMarket?{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}:null;
     if(decodedVehicle){
@@ -1878,8 +1878,10 @@ export function EvaluationWorkspace({
     // Do not start a fresh paid search or reset condition, cost, VIN or comps.
     setCompSearchHandedOff(true);
     setConfigurationReassessed(null);
-    setAutoDevDiscovery(null);
-    setAutoDevDiscoveryStatus("");
+    if (Object.keys(values).some(key => values[key as keyof ConfigurationValues].trim().toLowerCase() !== configurationValues[key as keyof ConfigurationValues].trim().toLowerCase())) {
+      setAutoDevDiscovery(null);
+      setAutoDevDiscoveryStatus("");
+    }
     setShadowAnswers({scope:"",values:{}});
     setConfigurationDialogOpen(false);
   }
@@ -6652,7 +6654,7 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
-      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} onClose={()=>setConfigurationDialogOpen(false)} onApply={applyConfiguration}/>}
+      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} sources={confirmedConfiguration?.sources} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} onClose={()=>setConfigurationDialogOpen(false)} onApply={applyConfiguration}/>}
       {compMarketEditorOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6 backdrop-blur-sm">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -6691,7 +6693,7 @@ export function EvaluationWorkspace({
                     <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{compSearchImprovementStatus}</p>
                   ) : null}
                   {!compSearchImproving&&configurationSearchNotice&&<p className="mt-2 text-xs font-semibold text-slate-700">{configurationSearchNotice}</p>}
-                  {!compSearchImproving&&lastSearch?.status!=="failed"&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs"><strong>No search currently running. Opening this dialog does not launch another search.</strong><p className="mt-1 text-slate-600">{configurationSearchPending?"Your confirmed configuration has not yet been searched. Find closer matches by trim, year and mileage.":!vehicleTrim?"Confirm trim before spending on more searches.":compSearchRecommendation.action==="manual-review"?"Automatic geographic checks are complete. You can select additional markets manually.":compSearchRecommendation.reason}</p>{!vehicleTrim&&<button type="button" onClick={openConfigurationDialog} className="mt-2 w-full rounded-lg bg-blue-700 p-3 font-black text-white">Confirm Vehicle Configuration →</button>}{(!configurationSearchPending&&(compSearchRecommendation.action==="manual-review"||automaticCompSearchCompleted))&&<button type="button" onClick={()=>{setCompEditorTab("geography");const details=document.getElementById("manual-comp-search-controls") as HTMLDetailsElement|null;if(details){details.open=true;details.scrollIntoView({block:"nearest"});}}} className="mt-2 font-bold text-blue-700 underline">Search additional markets manually →</button>}</div>}
+                  {!compSearchImproving&&lastSearch?.status!=="failed"&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs"><strong>No search currently running. Opening this dialog does not launch another search.</strong><p className="mt-1 text-slate-600">{configurationSearchPending?"Your confirmed configuration has not yet been searched. Find closer matches by trim, year and mileage." :!confirmedConfiguration?.trim?"Confirm vehicle details before spending on more searches.":compSearchRecommendation.action==="manual-review"?"Automatic geographic checks are complete. You can select additional markets manually.":compSearchRecommendation.reason}</p>{!confirmedConfiguration?.trim&&<button type="button" onClick={openConfigurationDialog} className="mt-2 w-full rounded-lg bg-blue-700 p-3 font-black text-white">Confirm Vehicle Configuration →</button>}{(!configurationSearchPending&&(compSearchRecommendation.action==="manual-review"||automaticCompSearchCompleted))&&<button type="button" onClick={()=>{setCompEditorTab("geography");const details=document.getElementById("manual-comp-search-controls") as HTMLDetailsElement|null;if(details){details.open=true;details.scrollIntoView({block:"nearest"});}}} className="mt-2 font-bold text-blue-700 underline">Search additional markets manually →</button>}</div>}
                   {configurationSearchPending ? (
                     <div className="mt-4 space-y-2">
                       {!compSearchImproving && lastSearch?.status==="failed" && <p role="alert" className="text-xs font-semibold text-amber-800">Previous search interrupted. Existing listings are preserved; the confirmed configuration can still be searched.</p>}
@@ -8137,7 +8139,7 @@ export function EvaluationWorkspace({
                         </div>
                         <div className={`mt-3 flex items-start gap-2 rounded-lg p-3 text-xs ${(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"bg-amber-50 text-amber-900":"bg-blue-50 text-blue-900"}`}>
                           <span aria-hidden="true" className="text-sm font-black">{(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"⚠":"ⓘ"}</span>
-                          <div><p className="font-black">{!vehicleTrim?"Confirm trim before relying on pricing":(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"Preliminary pricing — limited close matches":"Review pricing evidence"}</p><p className="mt-1">{!vehicleTrim?"Trim is missing. Confirm it before treating related listings as close peers.":primaryMarket?primaryMarketAdvice:"Asking prices are not completed sales."}</p>{!vehicleTrim&&<button type="button" onClick={openConfigurationDialog} className="mt-2 font-bold text-blue-700 underline">Confirm vehicle details →</button>}</div>
+                          <div><p className="font-black">{!vehicleTrim?"Confirm trim before relying on pricing":(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"Preliminary pricing — limited close matches":"Review pricing evidence"}</p><p className="mt-1">{!vehicleTrim?"Trim is missing. Confirm it before treating related listings as close peers.":primaryMarket?primaryMarketAdvice:"Asking prices are not completed sales."}</p>{(!vehicleTrim||!confirmedConfiguration?.trim||(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4)&&<button type="button" onClick={openConfigurationDialog} className="mt-2 font-bold text-blue-700 underline">{confirmedConfiguration?.trim?"Review vehicle configuration":"Confirm vehicle details"} →</button>}</div>
                         </div>
                         <details className="mt-2 text-xs text-slate-600">
                           <summary className="cursor-pointer font-semibold text-blue-700">Evidence &amp; methodology ⓘ</summary>
