@@ -11,6 +11,9 @@ export type VinDecodeResult = {
   displacementL: string;
   driveType: string;
   fuelType: string;
+  primaryFuel?: string;
+  secondaryFuel?: string;
+  electrificationLevel?: string;
   plantCountry: string;
   dealerConfirmedConfiguration?: { trim?: string; cylinders?: string; drivetrain?: string; cab?: string; bed?: string; sources?: import("../lib/decision-engine/confirmed-configuration").ConfigurationSources };
 };

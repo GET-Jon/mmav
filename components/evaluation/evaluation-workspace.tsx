@@ -41,7 +41,7 @@ import {
 } from "@/lib/evaluation/vehicle-identity-profile";
 import { buildExpansionMarkets } from "@/lib/marketcheck/metro-expansion";
 import { findModelTaxonomyFallback } from "@/lib/marketcheck/model-taxonomy";
-import { dedicatedBmwMModel } from "@/lib/marketcheck/vehicle-identity";
+import { dedicatedBmwMModel, resolveSemanticFuelType } from "@/lib/marketcheck/vehicle-identity";
 import { calculateCompSummary } from "@/lib/comps";
 import { buildRefinementEvent, type RefinementEvent, type RefinementSnapshot } from "@/lib/comps-refinement-history";
 import { createCompAuditCsv } from "@/lib/comps-audit-export";
@@ -5282,8 +5282,9 @@ export function EvaluationWorkspace({
   })();
 
   // The preview evaluator and saved shadow snapshot consume identical inputs.
+  const reviewPowertrain=resolveSemanticFuelType({make:vehicleMake,model:rawVehicleModel,trim:decodedVehicle?.trim||manualVehicle.trim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType,secondaryFuel:decodedVehicle?.secondaryFuel,electrificationLevel:decodedVehicle?.electrificationLevel});
   const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
-                    fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:configurationValues.drivetrain,
+                    fuel:reviewPowertrain,drive:configurationValues.drivetrain,
                     trim:decodedVehicle?.trim || manualVehicle.trim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed,sources:confirmedConfiguration.sources}:undefined,assumptions:activeAssumptions};
   const engineReviewInput: EngineInput = {
                   valuation: valuationInput,
@@ -8379,7 +8380,7 @@ export function EvaluationWorkspace({
                     </div>
                     <div>
                       <div className="text-lg font-black leading-tight text-blue-700">{vehicleTitle}</div>
-                      <div className="mt-1 text-xs font-semibold text-slate-500">{simplifiedVehicleBodyClass || "Vehicle"}{decodedVehicle?.fuelType ? ` · ${decodedVehicle.fuelType}` : ""}</div>
+                      <div className="mt-1 text-xs font-semibold text-slate-500">{simplifiedVehicleBodyClass || "Vehicle"}{reviewPowertrain ? ` · ${reviewPowertrain === "Powertrain unverified" ? reviewPowertrain : reviewPowertrain.charAt(0).toUpperCase()+reviewPowertrain.slice(1)}` : ""}</div>
                     </div>
                   </div>
                   <dl className="mt-5 space-y-2.5 text-sm">

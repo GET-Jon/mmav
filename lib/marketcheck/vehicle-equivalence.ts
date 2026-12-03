@@ -2,7 +2,9 @@ import {
   canonicalBodyClass,
   canonicalDrivetrain,
   dedicatedBmwMModel,
-  canonicalFuelType,
+  resolvePowertrain,
+  corePowertrainTrim,
+  electrifiedPowertrain,
   canonicalModelFamily,
   compareDrivetrain,
   canonicalTransmission,
@@ -242,22 +244,20 @@ const rav4Xa50Rule: VehicleTaxonomyRule = {
     { id: "gasoline", labels: ["gasoline", "gas"] },
   ],
   classify(vehicle) {
-    const text = vehicleText(vehicle);
-    const fuel = canonicalFuelType(vehicle.fuelType);
+    const fuel = resolvePowertrain(vehicle).fuel;
 
     let powertrain: "prime" | "hybrid" | "gasoline" | "unknown" = "unknown";
     if (
-      containsAny(text, ["prime", "plug in hybrid", "phev"]) ||
       fuel === "plug-in hybrid"
     ) {
       powertrain = "prime";
-    } else if (containsAny(text, ["hybrid"]) || fuel === "hybrid") {
+    } else if (fuel === "hybrid") {
       powertrain = "hybrid";
     } else if (fuel === "gasoline") {
       powertrain = "gasoline";
     }
 
-    const trim = normalize(vehicle.trim)
+    const trim = corePowertrainTrim(vehicle.trim,fuel,vehicle.make)
       .replace(/\b(?:awd|4wd|fwd|rwd|4x4)\b/g, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -509,8 +509,9 @@ export function findVehicleTaxonomyRule(vehicle: VehicleIdentity) {
 }
 
 function genericTrimTier(target: VehicleIdentity, candidate: VehicleIdentity) {
-  const targetVariant = canonicalVehicleVariant(target);
-  const candidateVariant = canonicalVehicleVariant(candidate);
+  const a=resolvePowertrain(target), b=resolvePowertrain(candidate);
+  const targetVariant = canonicalVehicleVariant({...target,trim:corePowertrainTrim(target.trim,a.fuel,target.make)});
+  const candidateVariant = canonicalVehicleVariant({...candidate,trim:corePowertrainTrim(candidate.trim,b.fuel,candidate.make)});
 
   if (!targetVariant || !candidateVariant) return "supporting" as const;
   if (targetVariant === candidateVariant) return "direct" as const;
@@ -680,8 +681,13 @@ export function evaluateVehicleEquivalence({
     }
   }
 
-  const targetFuel = canonicalFuelType(target.fuelType);
-  const candidateFuel = canonicalFuelType(candidate.fuelType);
+  const targetPower=resolvePowertrain(target), candidatePower=resolvePowertrain(candidate);
+  const targetFuel = targetPower.fuel;
+  const candidateFuel = candidatePower.fuel;
+  if (targetPower.unverified || candidatePower.unverified || (electrifiedPowertrain(targetFuel)&&!candidateFuel) || (electrifiedPowertrain(candidateFuel)&&!targetFuel)) {
+    if(tier!=="reject")tier="supporting";
+    reasons.push("powertrain unverified");
+  }
   if (targetFuel && candidateFuel && targetFuel !== candidateFuel) {
     return {
       tier: "reject",

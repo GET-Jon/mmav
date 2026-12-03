@@ -175,3 +175,27 @@ const afterConfig={...beforeConfig,cab:"regular",bed:"6"};
 assert.deepEqual(configurationSources(beforeConfig,afterConfig),{trim:"unknown",cab:"dealer-confirmed",bed:"dealer-confirmed",cylinders:"reported",drivetrain:"reported"});
 assert.equal(configurationSources(afterConfig,{...afterConfig,cab:""},configurationSources(beforeConfig,afterConfig)).cab,"unknown");
 console.log("Configuration provenance and mismatch explanations passed.");
+
+// Shared propulsion safeguards across manufacturers and provider representations.
+import { resolvePowertrain, canonicalFuelType } from "../lib/marketcheck/vehicle-identity";
+import { evaluateVehicleEquivalence } from "../lib/marketcheck/vehicle-equivalence";
+assert.equal(resolvePowertrain({make:"Toyota",model:"RAV4",trim:"XLE HV",fuelType:"Gasoline"}).fuel,"hybrid");
+assert.equal(resolvePowertrain({make:"Lexus",model:"RX",trim:"HV",fuelType:"Gasoline"}).fuel,"hybrid");
+assert.equal(resolvePowertrain({make:"Honda",model:"CR-V",fuelType:"Gasoline",secondaryFuel:"Electric",electrificationLevel:"HEV (Hybrid Electric Vehicle) - Level Unknown"}).fuel,"hybrid");
+assert.equal(resolvePowertrain({make:"Volvo",model:"XC60",fuelType:"Gasoline",electrificationLevel:"MHEV (Mild Hybrid Electric Vehicle)"}).fuel,"mild hybrid");
+assert.equal(resolvePowertrain({make:"BMW",model:"330e",fuelType:"Gasoline",electrificationLevel:"PHEV (Plug-in Hybrid Electric Vehicle)"}).fuel,"plug-in hybrid");
+assert.equal(resolvePowertrain({make:"Hyundai",model:"Ioniq 5",fuelType:"Electric",electrificationLevel:"BEV (Battery Electric Vehicle)"}).fuel,"electric");
+assert.equal(resolvePowertrain({fuelType:"Hydrogen",electrificationLevel:"FCEV (Fuel Cell Electric Vehicle)"}).fuel,"fuel cell");
+assert.equal(resolvePowertrain({fuelType:"Gasoline",secondaryFuel:"Electric"}).unverified,true);
+assert.equal(resolvePowertrain({fuelType:"Gasoline / Electric"}).unverified,true);
+assert.equal(resolvePowertrain({fuelType:"Gasoline",heading:"Honda CR-V Hybrid"}).unverified,true);
+assert.equal(resolvePowertrain({fuelType:"Hybrid",electrificationLevel:"PHEV"}).unverified,true);
+assert.equal(resolvePowertrain({make:"Ford",model:"F-150",trim:"HV",fuelType:"Gasoline"}).fuel,"gasoline");
+assert.equal(canonicalFuelType("Hybrid Electric Vehicle"),"hybrid");
+const hybridSubject={year:2020,make:"Toyota",model:"RAV4",trim:"XLE HV",fuelType:"Gasoline",drivetrain:"AWD"};
+assert.equal(evaluateVehicleEquivalence({target:hybridSubject,candidate:{...hybridSubject,trim:"XLE",fuelType:"Hybrid"}}).tier,"direct");
+assert.equal(evaluateVehicleEquivalence({target:hybridSubject,candidate:{...hybridSubject,trim:"XLE",fuelType:"Gasoline"}}).tier,"reject");
+const hybridComp=(id:string,fuelType:string,heading?:string)=>comp(id,{year:2020,model:"RAV4",trim:"XLE",mileage:61000,marketCheckDetails:{fuelType,heading,drivetrain:"AWD"}});
+const hybridMarket=run([hybridComp("hev","Hybrid"),hybridComp("ice","Gasoline"),hybridComp("unknown",""),hybridComp("title","Gasoline","Toyota RAV4 Hybrid XLE"),hybridComp("phev","PHEV")],{make:"Toyota",model:"RAV4",year:2020,mileage:60000,trim:"XLE HV",fuel:"Gasoline",drive:"AWD"});
+assert.equal(hybridMarket.count,1);assert.equal(hybridMarket.closeCount,1);
+console.log("Cross-manufacturer powertrain and valuation isolation safeguards passed.");

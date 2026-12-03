@@ -480,97 +480,65 @@ export function compareDrivetrain(left: unknown, right: unknown): DrivetrainRela
   return "compatible";
 }
 
+/** Propulsion, not merely the fuel consumed by the combustion engine. */
 export function canonicalFuelType(value: unknown) {
   const text = normalizeVehicleText(value);
   if (!text) return "";
-
-  if (text.includes("plug in hybrid") || text.includes("phev")) {
-    return "plug-in hybrid";
-  }
-  if (text.includes("electric") || text === "ev" || text.includes("battery")) {
-    return "electric";
-  }
-  if (text.includes("hybrid") || text.includes("hev")) return "hybrid";
-  if (text.includes("diesel") || text.includes("tdi")) return "diesel";
-  if (
-    text.includes("gasoline") ||
-    text === "gas" ||
-    text.includes("petrol") ||
-    text.includes("unleaded") ||
-    text.includes("regular fuel") ||
-    text.includes("premium fuel") ||
-    text === "regular" ||
-    text === "premium"
-  ) {
-    return "gasoline";
-  }
-
+  if (/\b(conflicting|unverified|not applicable)\b/.test(text) || ["unknown","unspecified"].includes(text)) return "";
+  if (/\b(phev|plug in hybrid|plug in electric)\b/.test(text)) return "plug-in hybrid";
+  if (/\b(mhev|mild hybrid)\b/.test(text)) return "mild hybrid";
+  if (/\b(fcev|fuel cell|hydrogen)\b/.test(text)) return "fuel cell";
+  if (/\b(hev|hybrid)\b/.test(text)) return "hybrid";
+  if (/\b(electric|ev|bev|battery)\b/.test(text) && /\b(gasoline|gas|petrol|diesel)\b/.test(text)) return "";
+  if (/\b(electric|ev|bev|battery)\b/.test(text)) return "electric";
+  if (/\b(diesel|tdi)\b/.test(text)) return "diesel";
+  if (/\b(gasoline|gas|petrol|unleaded)\b/.test(text) || ["regular fuel","premium fuel","regular","premium"].includes(text)) return "gasoline";
   return text;
 }
 
-export function resolveSemanticFuelType({
-  make,
-  model,
-  trim,
-  fuelType,
-  aiFuelType,
-}: {
-  make?: unknown;
-  model?: unknown;
-  trim?: unknown;
-  fuelType?: unknown;
-  aiFuelType?: unknown;
-}) {
-  const baseline = canonicalFuelType(fuelType);
-  const ai = canonicalFuelType(aiFuelType);
-  const text = normalizeVehicleText([make, model, trim].filter(Boolean).join(" "));
-
-  // Named derivatives can be more authoritative than a provider's coarse fuel
-  // label. This is intentionally evidence-based rather than a free-form AI
-  // override: the vehicle name itself must corroborate the corrected fuel type.
-  if (
-    text.includes("plug in hybrid") ||
-    text.includes("phev") ||
-    (canonicalVehicleMake(make) === "toyota" &&
-      canonicalModelFamily({
-        year: 0,
-        make: String(make || ""),
-        model: String(model || ""),
-        trim: String(trim || ""),
-      }) === "rav4" &&
-      text.includes("prime"))
-  ) {
-    return "plug-in hybrid";
-  }
-
-  if (text.includes("hybrid") && !text.includes("plug in hybrid")) {
-    return "hybrid";
-  }
-
-  if (text.includes("diesel") || text.includes("tdi")) {
-    return "diesel";
-  }
-
-  if (ai && ai !== baseline) {
-    const aiIsCorroborated =
-      (ai === "plug-in hybrid" &&
-        (text.includes("prime") ||
-          text.includes("phev") ||
-          text.includes("plug in hybrid"))) ||
-      (ai === "hybrid" && text.includes("hybrid")) ||
-      (ai === "diesel" && (text.includes("diesel") || text.includes("tdi"))) ||
-      (ai === "electric" &&
-        (text.includes("electric") ||
-          text.includes(" ev ") ||
-          text.endsWith(" ev") ||
-          text.includes(" battery ")));
-
-    if (aiIsCorroborated) {
-      return ai;
-    }
-  }
-
-  return ai && !baseline ? ai : baseline || ai;
+export type PowertrainEvidence = {make?:unknown;model?:unknown;trim?:unknown;fuelType?:unknown;secondaryFuel?:unknown;electrificationLevel?:unknown;heading?:unknown;aiFuelType?:unknown};
+export const electrifiedPowertrain=(fuel:string)=>["hybrid","plug-in hybrid","mild hybrid","electric","fuel cell"].includes(fuel);
+function namedPowertrain(v:PowertrainEvidence, value:unknown) {
+  const t=normalizeVehicleText(value);
+  if (/\b(phev|plug in hybrid)\b/.test(t)) return "plug-in hybrid";
+  if (/\b(mhev|mild hybrid)\b/.test(t)) return "mild hybrid";
+  if (/\b(hev|hybrid)\b/.test(t) || (["toyota","lexus"].includes(canonicalVehicleMake(v.make)) && /\bhv\b/.test(t))) return "hybrid";
+  if (canonicalVehicleMake(v.make)==="toyota" && /\b(rav4|prius)\b/.test(normalizeVehicleText(v.model)) && /\bprime\b/.test(t)) return "plug-in hybrid";
+  if (/\b(bev|electric|ev)\b/.test(t)) return "electric";
+  if (/\b(fcev|fuel cell)\b/.test(t)) return "fuel cell";
+  if (/\b(diesel|tdi)\b/.test(t)) return "diesel";
+  return "";
+}
+export function resolvePowertrain(v:PowertrainEvidence):{fuel:string;source:string;unverified:boolean} {
+  const raw=canonicalFuelType(v.fuelType), secondary=canonicalFuelType(v.secondaryFuel);
+  const level=canonicalFuelType(v.electrificationLevel);
+  const named=namedPowertrain(v,[v.model,v.trim].filter(Boolean).join(" "));
+  const heading=namedPowertrain(v,v.heading);
+  const explicit=[electrifiedPowertrain(level)?level:"",electrifiedPowertrain(raw)?raw:"",named].filter(Boolean);
+  const fail=(source:string)=>({fuel:"",source,unverified:true});
+  if(/unverified|conflicting/i.test(String(v.fuelType||"")))return fail("Provider propulsion unresolved");
+  if(new Set(explicit).size>1) return fail("Conflicting structured propulsion and model/trim evidence");
+  const known=explicit[0]||raw;
+  if(known && heading && heading!==known) return fail("Listing title conflicts with reported propulsion");
+  if((raw==="gasoline"||raw==="diesel")&&["electric","fuel cell"].includes(known))return fail("Combustion fuel conflicts with zero-emission propulsion");
+  if(known && raw==="diesel" && known!=="diesel" && !["hybrid","mild hybrid","plug-in hybrid"].includes(known))return fail("Conflicting primary fuel");
+  if(!explicit.length && /\b(electric|ev)\b/.test(normalizeVehicleText(v.fuelType)) && /\b(gasoline|gas|petrol|diesel)\b/.test(normalizeVehicleText(v.fuelType)))return fail("Combined combustion and electric fuel; propulsion subtype unverified");
+  if(!explicit.length && secondary==="electric" && raw!=="electric") return fail("Electric secondary fuel; hybrid subtype unverified");
+  if(!known && heading) return fail("Listing title alone does not verify propulsion");
+  if(!known && /unverified|conflicting/i.test(String(v.fuelType||"")))return fail("Provider propulsion unresolved");
+  return {fuel:known,source:level&&electrifiedPowertrain(level)?"VIN electrification level":named?"Model/trim designation":raw?"Reported fuel":"No propulsion evidence",unverified:false};
+}
+export function resolveSemanticFuelType(v:PowertrainEvidence) {
+  const result=resolvePowertrain(v);
+  return result.unverified?"Powertrain unverified":result.fuel;
+}
+/** Strip only confirmed propulsion descriptors; preserve actual equipment grade and ambiguous enumerations. */
+export function corePowertrainTrim(trim:unknown,fuel:string,make?:unknown) {
+  let t=normalizeVehicleText(trim);
+  if(!electrifiedPowertrain(fuel)||/[\/,]/.test(String(trim||"")))return t;
+  t=t.replace(/\b(plug in hybrid|mild hybrid|phev|mhev|hev|hybrid|bev|electric)\b/g," ");
+  if(["toyota","lexus"].includes(canonicalVehicleMake(make)))t=t.replace(/\bhv\b/g," ");
+  return t.replace(/\s+/g," ").trim();
 }
 
 export function canonicalTransmission(value: unknown) {

@@ -172,7 +172,7 @@ export function buildAutoDevCompCandidates(
         dealerName: listing.dealer || null,
         bodyType: listing.bodyType || null,
         drivetrain: listing.drivetrain || null,
-        fuelType: listing.fuelType || null,
+        fuelType: candidate.fuelType || null,
         city: listing.city || null,
         state: listing.state || null,
         zip: listing.zip || null,

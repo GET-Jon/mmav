@@ -220,6 +220,7 @@ function buildCandidateVehicle(
       make,
       model: rawModel,
       trim,
+      heading: details.heading || raw.heading,
       fuelType:
         verification.fuelType ||
         details.fuelType ||
@@ -400,6 +401,9 @@ type CandidateVinIdentity = {
   bodyType: string;
   drivetrain: string;
   fuelType: string;
+  primaryFuel?: string;
+  secondaryFuel?: string;
+  electrificationLevel?: string;
   doors: number | null;
   cylinders: number | null;
 };
@@ -444,7 +448,12 @@ async function decodeCandidateVinIdentity(
         model,
         trim,
         fuelType: row.FuelTypePrimary || "",
+        secondaryFuel: row.FuelTypeSecondary,
+        electrificationLevel: row.ElectrificationLevel,
       }),
+      primaryFuel: row.FuelTypePrimary || "",
+      secondaryFuel: row.FuelTypeSecondary || "",
+      electrificationLevel: row.ElectrificationLevel || "",
       doors: Number(row.Doors || 0) || null,
       cylinders: Number(row.EngineCylinders || 0) || null,
     };
@@ -560,6 +569,9 @@ async function enrichAmbiguousCompsByVin({
           model: identity.model || null,
           trim: identity.trim || null,
           fuelType: identity.fuelType || null,
+          primaryFuel: identity.primaryFuel || null,
+          secondaryFuel: identity.secondaryFuel || null,
+          electrificationLevel: identity.electrificationLevel || null,
           drivetrain: identity.drivetrain || null,
           bodyType: identity.bodyType || null,
           doors: identity.doors,

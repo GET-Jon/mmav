@@ -15,10 +15,19 @@ import {
   calculateMileageAdjustment,
 } from "@/lib/comps";
 import type { Assumptions } from "@/types/assumptions";
+import { resolvePowertrain } from "@/lib/marketcheck/vehicle-identity";
 import type { MarketComp } from "@/types/comps";
 
+function CompPowertrain({comp}:{comp:MarketComp}){
+  const d=comp.marketCheckDetails; const v=d?.identityVerification;
+  const power=resolvePowertrain({make:v?.make||d?.targetMake,model:comp.model,trim:v?.trim||comp.trim,fuelType:v?.fuelType||d?.fuelType,heading:d?.heading});
+  if(!power.fuel&&!power.unverified)return null;
+  const label=power.unverified?"Powertrain unverified":({"hybrid":"Hybrid","plug-in hybrid":"Plug-in hybrid","mild hybrid":"Mild hybrid","electric":"Electric","fuel cell":"Fuel cell","gasoline":"Gasoline","diesel":"Diesel"} as Record<string,string>)[power.fuel]||power.fuel;
+  return <span title={power.source} className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-semibold ${power.unverified?"bg-amber-100 text-amber-800":"bg-slate-100 text-slate-600"}`}>{label}</span>;
+}
+
 function pricingReason(reason:string){
-  const labels:Record<string,string>={not_auto_eligible:"Not eligible under the vehicle qualification rules",identity_not_direct_or_near:"Vehicle identity is not a direct or related pricing match",engine_cylinder_conflict:"Engine cylinder count differs from the subject",material_identity_conflict:"Material vehicle configuration differs",quality_below_minimum:"Listing quality below minimum threshold",drive_conflict:"Drivetrain differs from the subject",fuel_conflict:"Fuel type differs from the subject",configuration_unverified:"Material configuration not fully confirmed",trim_not_exact:"Trim is not an exact confirmed match",mileage_gap_over_20000:"Mileage differs by more than 20,000 miles",mileage_capped:"Mileage adjustment was capped",mileage_not_normal:"Mileage adjustment has reduced reliability",dealer_excluded:"Excluded by dealer",higher_weight_duplicate_retained:"Duplicate listing; stronger copy retained",higher_weight_or_earlier_duplicate_retained:"Duplicate listing; another copy retained",confirmed_pickup_configuration_conflict:"Confirmed cab or bed configuration differs",confirmed_pickup_configuration_unverified:"Comparable cab or bed configuration could not be verified",year_not_exact:"Different model year",identity_not_direct:"Related rather than direct vehicle identity"};
+  const labels:Record<string,string>={not_auto_eligible:"Not eligible under the vehicle qualification rules",identity_not_direct_or_near:"Vehicle identity is not a direct or related pricing match",engine_cylinder_conflict:"Engine cylinder count differs from the subject",material_identity_conflict:"Material vehicle configuration differs",quality_below_minimum:"Listing quality below minimum threshold",drive_conflict:"Drivetrain differs from the subject",fuel_conflict:"Powertrain differs from the subject",powertrain_unverified:"Powertrain could not be verified or provider evidence conflicts",configuration_unverified:"Material configuration not fully confirmed",trim_not_exact:"Trim is not an exact confirmed match",mileage_gap_over_20000:"Mileage differs by more than 20,000 miles",mileage_capped:"Mileage adjustment was capped",mileage_not_normal:"Mileage adjustment has reduced reliability",dealer_excluded:"Excluded by dealer",higher_weight_duplicate_retained:"Duplicate listing; stronger copy retained",higher_weight_or_earlier_duplicate_retained:"Duplicate listing; another copy retained",confirmed_pickup_configuration_conflict:"Confirmed cab or bed configuration differs",confirmed_pickup_configuration_unverified:"Comparable cab or bed configuration could not be verified",year_not_exact:"Different model year",identity_not_direct:"Related rather than direct vehicle identity"};
   return labels[reason]||reason.replaceAll("_"," ");
 }
 
@@ -495,6 +504,7 @@ export function MarketCompsTable({
               {reviewById.get(row.original.id)?.resolvedTrim || row.original.trim || "Unavailable"}
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-1">
+              {reviewPeers && <CompPowertrain comp={row.original}/>}
               {reviewById.get(row.original.id)?.resolvedTrim&&<span title="Resolved from listing title; provider field retained in details" className="text-[9px] font-semibold text-blue-700">Title resolved ⓘ</span>}
               {!reviewPeers && <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ${tierTone(row.original)}`}

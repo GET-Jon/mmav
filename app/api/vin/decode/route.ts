@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { recordApiUsageEvent } from "@/lib/observability/api-usage";
 import type { VinDecodeResult } from "@/types/vin";
-import { dedicatedBmwMModel } from "@/lib/marketcheck/vehicle-identity";
+import { dedicatedBmwMModel, resolveSemanticFuelType } from "@/lib/marketcheck/vehicle-identity";
 
 type NhtsaDecodeResponse = {
   Results?: Array<Record<string, string>>;
@@ -108,7 +108,10 @@ export async function POST(request: Request) {
       engineCylinders: result.EngineCylinders || "",
       displacementL: result.DisplacementL || "",
       driveType: result.DriveType || "",
-      fuelType: result.FuelTypePrimary || "",
+      fuelType: resolveSemanticFuelType({make:result.Make,model:result.Model,trim:result.Trim || result.Series,fuelType:result.FuelTypePrimary,secondaryFuel:result.FuelTypeSecondary,electrificationLevel:result.ElectrificationLevel}),
+      primaryFuel: result.FuelTypePrimary || "",
+      secondaryFuel: result.FuelTypeSecondary || "",
+      electrificationLevel: result.ElectrificationLevel || "",
       plantCountry: result.PlantCountry || "",
     };
 

@@ -10,6 +10,7 @@ import { findMarketCheckModelAliases } from "@/lib/marketcheck/model-aliases";
 import { resolveMarketCheckModelCandidates } from "@/lib/marketcheck/model-discovery";
 import {
   canonicalModelFamily,
+  canonicalFuelType,
   canonicalVehicleMake,
   compactVehicleText,
   resolveSemanticFuelType,
@@ -90,55 +91,7 @@ function normalize(value: unknown) {
     .toLowerCase();
 }
 
-function normalizeFuelType(value: unknown) {
-  const normalized = normalize(value)
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!normalized) {
-    return "";
-  }
-
-  if (
-    normalized.includes("plug in hybrid") ||
-    normalized.includes("plug-in hybrid") ||
-    normalized.includes("phev")
-  ) {
-    return "plug-in hybrid";
-  }
-
-  if (
-    normalized.includes("electric") ||
-    normalized === "ev" ||
-    normalized.includes("battery")
-  ) {
-    return "electric";
-  }
-
-  if (normalized.includes("hybrid") || normalized.includes("hev")) {
-    return "hybrid";
-  }
-
-  if (normalized.includes("diesel") || normalized.includes("tdi")) {
-    return "diesel";
-  }
-
-  if (
-    normalized.includes("gasoline") ||
-    normalized.includes("gas") ||
-    normalized.includes("petrol") ||
-    normalized.includes("unleaded") ||
-    normalized.includes("regular fuel") ||
-    normalized.includes("premium fuel") ||
-    normalized === "regular" ||
-    normalized === "premium"
-  ) {
-    return "gasoline";
-  }
-
-  return normalized;
-}
+function normalizeFuelType(value: unknown) { return canonicalFuelType(value); }
 
 function getListingFuelType(listing: MarketCheckListing) {
   const build = listing.build || {};
@@ -161,6 +114,7 @@ function getListingFuelType(listing: MarketCheckListing) {
     model,
     trim,
     fuelType,
+    heading: listing.heading,
   });
 }
 
@@ -183,7 +137,7 @@ function fuelTypesMatch({
   // listing in the candidate pool so the outer qualification layer can verify
   // its listing VIN before deciding whether it is a valid comp. Only an
   // explicit conflicting fuel type is rejected here.
-  if (!listingFuelType) {
+  if (!listingFuelType || listingFuelType === "Powertrain unverified" || normalizedTargetFuelType === "powertrain unverified") {
     return true;
   }
 
