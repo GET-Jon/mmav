@@ -79,6 +79,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const pickupComparison=compareConfirmedPickupConfiguration(input.confirmedConfiguration||{},c);
     const reasons=[
       pickupComparison.conflict&&"confirmed_pickup_configuration_conflict",
+      ...(pickupComparison.conflict?pickupComparison.details:[]),
       generation&&(c.year<generation.startYear||c.year>generation.endYear)&&"generation_mismatch",
       excluded.has(key(c))&&"dealer_excluded",
       (!c.included&&c.autoIncludeEligible===false)&&"not_auto_eligible",
@@ -100,7 +101,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const missingConfig=(!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
     const close=identity==="direct"&&!missingConfig&&yearGap===0&&trimMatch&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
-      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified"]:[]),
+      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
       ...(yearGap!==0?["year_not_exact"]:[]), ...(!trimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),

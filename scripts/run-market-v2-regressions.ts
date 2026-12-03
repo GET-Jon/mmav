@@ -163,3 +163,15 @@ assert.equal(run([{...configuredTruck,marketCheckDetails:{...configuredTruck.mar
 assert.equal(run([{...configuredTruck,trim:"XL"}],truckInput).closeCount,0);
 assert.equal(run([{...configuredTruck,dealerDecision:"exclude"}],truckInput).count,0);
 console.log("Dealer-confirmed pickup configuration safeguards passed.");
+
+// Audit detail must describe the actual mismatch and preserve the input's source.
+import { compareConfirmedPickupConfiguration, configurationSources } from "../lib/decision-engine/confirmed-configuration";
+const audit=compareConfirmedPickupConfiguration({cab:"regular",bed:"6"},configuredTruck);
+assert.ok(audit.conflict);
+assert.ok(audit.details.some(d=>d.includes("Regular cab")&&d.includes("Crew cab")));
+assert.ok(audit.details.some(d=>d.includes("6 ft")&&d.includes("5.5 ft")));
+const beforeConfig={trim:"",cab:"",bed:"",cylinders:"8",drivetrain:"4WD"};
+const afterConfig={...beforeConfig,cab:"regular",bed:"6"};
+assert.deepEqual(configurationSources(beforeConfig,afterConfig),{trim:"unknown",cab:"dealer-confirmed",bed:"dealer-confirmed",cylinders:"reported",drivetrain:"reported"});
+assert.equal(configurationSources(afterConfig,{...afterConfig,cab:""},configurationSources(beforeConfig,afterConfig)).cab,"unknown");
+console.log("Configuration provenance and mismatch explanations passed.");

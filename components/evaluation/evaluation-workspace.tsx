@@ -1,5 +1,6 @@
 "use client";
 
+import { configurationSources } from "@/lib/decision-engine/confirmed-configuration";
 import { ConfirmConfigurationDialog, type ConfigurationValues } from "@/components/evaluation/confirm-configuration-dialog";
 import { fetchMarketSearchJson } from "@/lib/market-search-response";
 import Link from "next/link";
@@ -1161,7 +1162,8 @@ export function EvaluationWorkspace({
   const [vehicleThumbnailError, setVehicleThumbnailError] = useState("");
   const [bidLogicOpen, setBidLogicOpen] = useState(false);
   const [configurationDialogOpen,setConfigurationDialogOpen]=useState(false);
-  const [configurationReassessed,setConfigurationReassessed]=useState(false);
+  const [configurationReassessed,setConfigurationReassessed]=useState<{before:{count:number;close:number;retail:number|null};after:{count:number;close:number;retail:number|null}}|null>(null);
+  const pendingConfigurationReassessment=useRef<{count:number;close:number;retail:number|null}|null>(null);
   const [compMarketEditorOpen, setCompMarketEditorOpen] = useState(false);
   const [compEditorTab, setCompEditorTab] = useState<"geography" | "vehicle">("geography");
   const [selectedCompMarketZips, setSelectedCompMarketZips] = useState<string[]>([]);
@@ -1848,7 +1850,9 @@ export function EvaluationWorkspace({
   const isPickup=/pickup|truck/i.test(decodedVehicle?.bodyClass||manualVehicle.bodyClass||"");
   function openConfigurationDialog(){setCompMarketEditorOpen(false);setConfigurationDialogOpen(true);}
   function applyConfiguration(values:ConfigurationValues){
-    const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,cab:values.cab,bed:values.bed};
+    const sources=configurationSources(configurationValues,values,confirmedConfiguration?.sources,!!confirmedConfiguration,!!decodedVehicle);
+    const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,cab:values.cab,bed:values.bed,sources};
+    pendingConfigurationReassessment.current=primaryMarket?{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}:null;
     if(decodedVehicle){
       const next={...decodedVehicle,trim:values.trim,engineCylinders:values.cylinders,driveType:decodedVehicle.driveType||values.drivetrain,dealerConfirmedConfiguration:confirmed};
       setDecodedVehicle(next);
@@ -1856,7 +1860,7 @@ export function EvaluationWorkspace({
     }else setManualVehicle(v=>({...v,trim:values.trim,dealerConfirmedConfiguration:confirmed}));
     // Do not start a fresh paid search or reset condition, cost, VIN or comps.
     setCompSearchHandedOff(true);
-    setConfigurationReassessed(true);
+    setConfigurationReassessed(null);
     setShadowAnswers({scope:"",values:{}});
     setConfigurationDialogOpen(false);
   }
@@ -4183,7 +4187,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
-    setConfigurationDialogOpen(false);setConfigurationReassessed(false);
+    setConfigurationDialogOpen(false);setConfigurationReassessed(null);pendingConfigurationReassessment.current=null;
     failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
     refinementErrorRef.current = null;
@@ -5280,7 +5284,7 @@ export function EvaluationWorkspace({
   // The preview evaluator and saved shadow snapshot consume identical inputs.
   const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:vehicleIdentityProfile?.fuelType || decodedVehicle?.fuelType,drive:configurationValues.drivetrain,
-                    trim:decodedVehicle?.trim || manualVehicle.trim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed}:undefined,assumptions:activeAssumptions};
+                    trim:decodedVehicle?.trim || manualVehicle.trim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed,sources:confirmedConfiguration.sources}:undefined,assumptions:activeAssumptions};
   const engineReviewInput: EngineInput = {
                   valuation: valuationInput,
                   market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
@@ -5310,6 +5314,12 @@ export function EvaluationWorkspace({
   const primaryReview = engineReviewRefined;
   const primaryMarket = primaryReview?.marketV2;
   const reviewTrace=engineReviewRefined===engineReviewBase?baseTrace:refinedTrace;
+  useEffect(()=>{
+    const before=pendingConfigurationReassessment.current;
+    if(!before||!primaryMarket)return;
+    pendingConfigurationReassessment.current=null;
+    setConfigurationReassessed({before,after:{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}});
+  },[confirmedConfiguration,primaryMarket]);
   if(primaryMarket)latestRefinementSnapshotRef.current={...refinementSnapshot,selected:primaryMarket.count,primaryIds:primaryMarket.peers.filter(p=>p.close).map(p=>p.id),primaryCount:primaryMarket.closeCount,retail:primaryMarket.retail,confidence:primaryMarket.confidence==="None"?"Low":primaryMarket.confidence,regions:marketCheckSearchMeta?.searchedZips??[]};
   const lastSearch=refinementEvents.find(e=>e.action==="search");
   const rawCompSearchRecommendation = recommendCompSearchAction({
@@ -8092,7 +8102,14 @@ export function EvaluationWorkspace({
                             <details><summary className="cursor-pointer font-semibold text-blue-700">Full technical methodology</summary><ul className="mt-2 space-y-2 list-disc pl-4">{(primaryMarket?primaryMarket.reasons:[...(fallbackEvidenceDisclosure?[fallbackEvidenceDisclosure]:[]),...(compSummary.confidenceReasons||[])]).map((reason,index)=><li key={index}>{reason}</li>)}</ul></details>
                           </div>
                         </details>
-                        {configurationReassessed&&<p role="status" className="mt-2 text-xs font-bold text-emerald-700">Configuration applied. Existing listings reassessed; no new search was purchased.</p>}
+                        {configurationReassessed&&<details open className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs">
+                          <summary className="cursor-pointer font-black text-emerald-900">✓ Configuration reassessed · No new search</summary>
+                          <div className="mt-2 grid grid-cols-3 gap-2" role="status">
+                            <div className="rounded-lg bg-white p-2"><strong className="block text-sm">{configurationReassessed.before.count} → {configurationReassessed.after.count}</strong><span className="text-slate-600">Pricing listings</span></div>
+                            <div className="rounded-lg bg-white p-2"><strong className="block text-sm">{configurationReassessed.before.close} → {configurationReassessed.after.close}</strong><span className="text-slate-600">Close peers</span></div>
+                            <div className="rounded-lg bg-white p-2"><strong className="block text-sm">{configurationReassessed.before.retail!=null&&configurationReassessed.after.retail!=null?(configurationReassessed.after.retail>=configurationReassessed.before.retail?"+":"−")+money(Math.abs(configurationReassessed.after.retail-configurationReassessed.before.retail)):"—"}</strong><span className="text-slate-600">Retail change</span></div>
+                          </div><p className="mt-2 text-slate-700">Existing listings reassessed; no new provider search purchased. Retail: {primaryMoney(configurationReassessed.before.retail)} → {primaryMoney(configurationReassessed.after.retail)}.</p>
+                        </details>}
                         {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
                           <summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search interrupted":lastSearch.beforeSelected===0?"Initial market search complete":lastSearch.origin==="automatic"?"Automatic search expanded":lastSearch.origin==="manual"?"Your search updated":"Previous search updated"} · {lastSearch.status==="failed"?"Existing evidence retained":lastSearch.beforeSelected===0?`${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} close peers`:`${lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}${lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · ${lastSearch.primaryDelta===0?"No new close peers":(lastSearch.primaryDelta>0?"+":"")+lastSearch.primaryDelta+" close peers"}`}</summary>
                           <div className="mt-2 space-y-1 text-slate-600">

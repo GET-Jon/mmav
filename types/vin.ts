@@ -12,5 +12,5 @@ export type VinDecodeResult = {
   driveType: string;
   fuelType: string;
   plantCountry: string;
-  dealerConfirmedConfiguration?: { trim?: string; cylinders?: string; drivetrain?: string; cab?: string; bed?: string };
+  dealerConfirmedConfiguration?: { trim?: string; cylinders?: string; drivetrain?: string; cab?: string; bed?: string; sources?: import("../lib/decision-engine/confirmed-configuration").ConfigurationSources };
 };

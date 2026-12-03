@@ -262,11 +262,11 @@ function CompFitExplanation({
                 What lowered this score
               </div>
               <div className="mt-0.5 text-xs font-semibold text-amber-900">
-                Technical relevance score (not a pricing-confidence percentage). Only deductions below reduce it.
+                Original retrieval relevance score — recorded before current pricing reassessment. Not a pricing-confidence percentage.
               </div>
             </div>
             <div className="rounded-full bg-white px-3 py-1 text-xs font-black text-slate-700">
-              Final {comp.qualityScore}/100
+              Original {comp.qualityScore}/100
             </div>
           </div>
 
@@ -312,7 +312,7 @@ function CompFitExplanation({
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl bg-white px-3 py-3">
           <div className="text-[9px] font-black uppercase text-slate-400">
-            Equivalence
+            Original equivalence
           </div>
           <div className="mt-1 text-sm font-black text-slate-900">
             {tierLabel(comp)}
@@ -756,7 +756,7 @@ export function MarketCompsTable({
 
             <div className="max-h-[calc(90vh-92px)] overflow-y-auto px-6 py-5">
               {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from listing title</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
-              {reviewTrace&&<section className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4"><div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Actual pricing qualification</div><h3 className="mt-1 font-black">{reviewById.get(selectedComp.id)?.close?"Close pricing peer":reviewById.has(selectedComp.id)?"Directional pricing evidence":"Not used in valuation"}</h3><ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-slate-700">{[...new Set([...(traceById.get(selectedComp.id)||[]),...(selectedComp.equivalenceReasons||[]).filter(r=>r!=="vehicle identity aligned")])].map(r=><li key={r}>{pricingReason(r)}</li>)}</ul></section>}
+              {reviewTrace&&<section className={`mb-4 rounded-xl border p-4 ${reviewById.has(selectedComp.id)?"border-slate-200 bg-slate-50":"border-red-200 bg-red-50"}`}><div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Actual pricing qualification</div><h3 className="mt-1 font-black">{reviewById.get(selectedComp.id)?.close?"Close pricing peer":reviewById.has(selectedComp.id)?"Directional pricing evidence":"Not used in valuation"}</h3><ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-slate-700">{[...new Set([...(traceById.get(selectedComp.id)||[]),...(selectedComp.equivalenceReasons||[]).filter(r=>r!=="vehicle identity aligned")])].map(r=><li key={r}>{pricingReason(r)}</li>)}</ul></section>}
               <CompFitExplanation
                 comp={selectedComp}
                 subjectTrim={subjectTrim} pricingClose={reviewPeers?reviewById.get(selectedComp.id)?.close===true:undefined}
@@ -836,7 +836,7 @@ export function MarketCompsTable({
               <section className="mt-6">
                 <h3 className="text-sm font-black text-slate-950">Market and Lot Logic</h3>
                 <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <DetailItem label="Vehicle Relationship" value={tierLabel(selectedComp)} />
+                  <DetailItem label="Original retrieval relationship" value={tierLabel(selectedComp)} />
                   <DetailItem
                     label="Identity Verification"
                     value={
@@ -848,7 +848,7 @@ export function MarketCompsTable({
                           : "Provider data"
                     }
                   />
-                  <DetailItem label="Equivalence Reasons" value={selectedComp.equivalenceReasons} />
+                  <DetailItem label="Original equivalence reasons" value={selectedComp.equivalenceReasons} />
                   <DetailItem label="Target Classification" value={selectedComp.targetClassification} />
                   <DetailItem label="Candidate Classification" value={selectedComp.candidateClassification} />
                   <DetailItem label="Dealer Days" value={selectedComp.dealerDays} />
