@@ -146,6 +146,7 @@ function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
             <div><dt className="text-xs text-slate-500">Expected max buy</dt><dd className="font-bold">{money(review.decision.expectedCeiling)}</dd></div>
             <div><dt className="text-xs text-slate-500">Conservative max buy</dt><dd className="font-bold">{money(review.decision.adverseCeiling)}</dd></div>
             <div><dt className="text-xs text-slate-500">Evidence confidence</dt><dd className="font-semibold">{review.decision.confidence}</dd></div>
+            {review.economics && <div><dt className="text-xs text-slate-500">Deal economics</dt><dd className="font-semibold">{review.economics.supported===null?"—":review.economics.supported+"/100"} · {review.economics.evidence} pricing evidence</dd><dd className="text-xs text-slate-500">Expected: {review.economics.expected ?? "—"}/100 · Downside: {review.economics.downside ?? "—"}/100</dd></div>}
             {review.dealerFit && <div><dt className="text-xs text-slate-500">Dealer fit</dt><dd className="font-semibold">{review.dealerFit.score}/100 · {review.dealerFit.label}</dd></div>}
           </dl>
           {review.decision.nextActions.length > 0 && <div className="rounded-lg bg-slate-50 p-3"><p className="font-bold">Next steps</p><ul className="mt-1 list-disc space-y-1 pl-4">{review.decision.nextActions.map((action, index) => <li key={index}>{action}</li>)}</ul></div>}

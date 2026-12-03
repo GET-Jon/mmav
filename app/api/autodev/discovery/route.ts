@@ -1,3 +1,4 @@
+import { derivativeRelation } from "@/lib/marketcheck/model-derivative";
 import { NextResponse } from "next/server";
 import { recordApiUsageEvent } from "@/lib/observability/api-usage";
 import { checkUsageAllowance, evaluationUsageSubject, recordUsageEvent } from "@/lib/billing/usage";
@@ -222,7 +223,7 @@ export async function POST(request: Request) {
     const power=resolvePowertrain({make,model:c.model,trim:c.trim,fuelType:c.marketCheckDetails?.fuelType});
     return c.autoIncludeEligible&&c.equivalenceTier==="direct"&&!!targetGrade&&
       !!targetPower.fuel&&!targetPower.unverified&&!power.unverified&&power.fuel===targetPower.fuel&&
-      corePowertrainTrim(c.trim,power.fuel,make)===targetGrade&&
+      (corePowertrainTrim(c.trim,power.fuel,make)===targetGrade||derivativeRelation(target,{make,model:c.model,trim:c.trim,heading:c.marketCheckDetails?.heading})?.exact===true)&&
       ["exact","compatible"].includes(compareDrivetrain(target.drivetrain,c.marketCheckDetails?.drivetrain))&&
       c.year===year&&Math.abs(c.mileage-targetMileage)<=20000;
   }).length;

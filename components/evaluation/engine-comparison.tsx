@@ -110,7 +110,7 @@ export function EngineComparison({input,legacy,legacyLabel,legacyScore,marketEvi
     <div className="mt-4 border border-violet-300 bg-white p-3">
       <h3 className="font-bold">2.0 only — downside resilience &amp; decision guidance</h3>
       <p className="mt-1">Opportunity: <strong>{v2.opportunity}</strong> · Overall evidence confidence: <strong>{v2.confidence}</strong> · {v2.conditional?"Conditional":"Evidence and tested economics support pursuit"}</p>
-      <p>Economics score using 2.0’s own target: <strong>{show(policyScore,"score")}</strong> · Expected profit headroom: <strong>{money(v2.cushion)}</strong> · Adverse max buy: <strong>{money(v2.adverseCeiling)}</strong></p>
+      <p>Expected economics score using 2.0’s own target: <strong>{show(policyScore,"score")}</strong> · Evidence-aware score: <strong>{show(review.comparison.supportedScore,"score")}</strong> · Downside score: <strong>{show(review.comparison.downsideScore,"score")}</strong> · Expected profit headroom: <strong>{money(v2.cushion)}</strong> · Adverse max buy: <strong>{money(v2.adverseCeiling)}</strong></p>
       {v2.reasons.map(r=><p key={r} className="text-xs">• {r}</p>)}
       <p className="mt-2 text-xs">Scenarios are illustrative stress tests, not calibrated probabilities.</p>
       <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[550px] border-collapse text-left text-xs">

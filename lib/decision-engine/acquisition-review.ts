@@ -35,7 +35,7 @@ export function acquisitionReview(market:MarketInput,input:EngineInput,legacy:Va
   const marketability=assessMarketability(resolved.market,marketV2,timing);
   if(marketability.nextAction&&comparison.result.scenarios.length&& !comparison.result.verdict.startsWith("Pass") && !input.searching)
     comparison.result.nextActions.push(marketability.nextAction);
-  const snapshot={schema:REVIEW_SCHEMA,decision:comparison.result,retail:comparison.expected?.resale??null,profit:comparison.profit,marketability,...(dealerFit?{dealerFit}: {})};
+  const snapshot={schema:REVIEW_SCHEMA,decision:comparison.result,retail:comparison.expected?.resale??null,profit:comparison.profit,economics:{expected:comparison.policyScore,downside:comparison.downsideScore,supported:comparison.supportedScore,evidence:comparison.economicsEvidence},marketability,...(dealerFit?{dealerFit}: {})};
   return {marketV2,v2Input,comparison,marketability,dealerFit,snapshot,questions,clarificationApplied:resolved.applied,clarificationResponses:resolved.accepted};
 }
 export type AcquisitionSnapshot=ReturnType<typeof acquisitionReview>["snapshot"];
@@ -45,6 +45,7 @@ export function readSavedReview(value:unknown):AcquisitionSnapshot|null {
   const s=value as Partial<AcquisitionSnapshot>;
   if(s.schema!==REVIEW_SCHEMA||typeof s.decision?.verdict!=="string"||!s.marketability||typeof s.marketability.label!=="string")return null;
   if(![s.retail,s.profit,s.decision.expectedCeiling,s.decision.adverseCeiling].every(n=>n===null||(typeof n==="number"&&Number.isFinite(n))))return null;
+  if(s.economics && (![s.economics.expected,s.economics.downside,s.economics.supported].every(n=>n===null||(typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=100))||!["None","Low","Medium","High"].includes(s.economics.evidence)))return null;
   if(s.dealerFit && (!Number.isFinite(s.dealerFit.score)||s.dealerFit.score<0||s.dealerFit.score>100||typeof s.dealerFit.label!=="string"))return null;
   return s as AcquisitionSnapshot;
 }

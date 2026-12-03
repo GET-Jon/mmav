@@ -223,3 +223,28 @@ const evCohort=run([evComp("a","Performance","2021 Tesla Model 3 Performance"),e
 assert.ok(evCohort.retail!<30000);
 assert.equal(evCohort.closeCount,2);
 console.log("Shared generic-grade recovery and configuration cohort safeguards passed.");
+
+// A named derivative may be split across provider fields. Abundant weaker
+// listings must never outweigh the most relevant reported configuration.
+import { derivativeRelation, namedDerivative } from "../lib/marketcheck/model-derivative";
+import { buildTargetedDiscoveryQueries } from "../lib/autodev/discovery-models";
+const bmw={make:"BMW",model:"335i",trim:"xDrive GT"};
+const gt={make:"BMW",model:"3 Series",trim:"335i",heading:"Used 2015 BMW 3 Series Gran Turismo"};
+assert.equal(derivativeRelation(bmw,gt)?.exact,true);
+assert.equal(derivativeRelation(bmw,{...gt,trim:"328i"})?.badgeConflict,true);
+assert.equal(derivativeRelation(bmw,{...gt,heading:"BMW 3 Series sedan"})?.exact,false);
+assert.equal(namedDerivative({make:"Ford",model:"Mustang",trim:"GT"}),null);
+assert.equal(namedDerivative({make:"Audi",model:"A5 Sportback",trim:"Premium Plus"})?.kind,"sportback");
+assert.equal(buildTargetedDiscoveryQueries(bmw)[0].model,"3 Series Gran Turismo");
+assert.equal(buildTargetedDiscoveryQueries({make:"Audi",model:"A5",trim:"Premium Plus Sportback"})[0].model,"A5 Sportback");
+const bmwInput={...bmw,year:2015,mileage:65000,fuel:"gasoline",drive:"AWD",cylinders:6};
+const gtComp=comp("gt",{year:2015,model:"3 Series",trim:"335i",mileage:112109,askingPrice:11457,equivalenceTier:"near",equivalenceReasons:["variant differs or is incomplete: 335i gt vs gt"],marketCheckDetails:{heading:gt.heading,fuelType:"Gasoline",drivetrain:"AWD",cylinders:6}});
+const weakBmw=Array.from({length:30},(_,i)=>comp("weak"+i,{year:2015,model:"3 Series",trim:"328i xDrive",mileage:65000,askingPrice:25000,equivalenceTier:"near",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"AWD"}}));
+const gtMarket=run([gtComp,...weakBmw],bmwInput);
+assert.equal(gtMarket.closeCount,0);
+assert.equal(gtMarket.confidence,"Low");
+assert.equal(gtMarket.peers.find(p=>p.id==="gt")?.sameConfiguration,true);
+assert.ok(gtMarket.peers.filter(p=>p.id!=="gt").reduce((s,p)=>s+p.weight,0)<=gtMarket.peers.find(p=>p.id==="gt")!.weight+1e-9);
+assert.equal(run([{...gtComp,mileage:65000}],bmwInput).closeCount,1);
+assert.equal(run([{...gtComp,mileage:65000,marketCheckDetails:{...gtComp.marketCheckDetails,cylinders:4}}],bmwInput).closeCount,0);
+console.log("Named derivative cross-field identity and sparse cohort safeguards passed.");

@@ -1,3 +1,4 @@
+import { derivativeRelation } from "./model-derivative";
 import {
   canonicalBodyClass,
   canonicalDrivetrain,
@@ -681,6 +682,12 @@ export function evaluateVehicleEquivalence({
     }
   }
 
+  // Resolve affirmative model/trim derivative and badge fields, without
+  // overriding family/generation/performance, engine or drivetrain exclusions.
+  const derivative=derivativeRelation(target,candidate);
+  if(derivative?.exact&&tier==="near"&&reasons.length===1&&/^variant differs or is incomplete:/i.test(reasons[0])){
+    tier="direct";reasons.splice(0,1,"Named derivative and engine badge aligned across reported fields");
+  }
   const targetPower=resolvePowertrain(target), candidatePower=resolvePowertrain(candidate);
   const targetFuel = targetPower.fuel;
   const candidateFuel = candidatePower.fuel;

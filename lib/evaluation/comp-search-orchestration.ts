@@ -1,3 +1,4 @@
+import { derivativeQueries } from "../marketcheck/model-derivative";
 import { hasPropulsionRetrievalTranslation } from "../autodev/discovery-models";
 
 export type CompSearchAction =
@@ -58,6 +59,7 @@ export function configurationSearchScope(input: {
       !normalize(input.trim) || /^(base|unknown|unspecified)$/.test(normalize(input.trim))) return null;
   return JSON.stringify([input.year, input.make, input.model, input.vin, input.mileage,
     input.trim, input.drivetrain, input.cab, input.bed, input.cylinders,
+    ...(derivativeQueries(input).length?["derivative-retrieval-v1"]:[]),
     ...(hasPropulsionRetrievalTranslation({...input,trim:input.trim||""})?["propulsion-retrieval-v2"]:[])].map(normalize));
 }
 

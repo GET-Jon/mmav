@@ -1,3 +1,4 @@
+import { derivativeQueries } from "../marketcheck/model-derivative";
 import { corePowertrainTrim, resolvePowertrain } from "../marketcheck/vehicle-identity";
 
 function normalizeText(value: unknown) { return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
@@ -59,7 +60,7 @@ export function buildTargetedDiscoveryQueries(input: {
   const modelPower=resolvePowertrain({make,model});
   const modelHasDescriptor=(!!namedModel&&namedModel!==normalizeText(model))||(!modelPower.unverified&&modelPower.fuel===power.fuel&&!!power.fuel);
   const aliasNeeded=!power.unverified && (["hybrid","plug-in hybrid","mild hybrid"].includes(power.fuel)||hasCore||modelHasDescriptor);
-  const queries:Array<{model:string;trim:string}>=[];
+  const queries:Array<{model:string;trim:string}>=derivativeQueries(input);
   if(aliasNeeded&&propulsionSuffixes.length&&grade.trim()&&!/[\/,]/.test(trim)){
     if(!modelHasDescriptor){
       for(const suffix of propulsionSuffixes)queries.push({model:model+" "+suffix,trim:grade});

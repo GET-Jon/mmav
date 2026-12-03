@@ -66,3 +66,17 @@ assert.equal(compareEconomics({...lexusInput,market:{count:0,confidence:"None"}}
 assert.equal(compareEconomics({...lexusInput,searching:true},lexusLegacy,null).comparableScore,null);
 assert.equal(compareEconomics({...lexusInput,valuation:{...lexusInput.valuation,currentBid:0}},lexusLegacy,null).comparableScore,null);
 console.log("Apples-to-apples comparison regression suite passed (Lexus and missing-input cases).");
+
+// Score is a policy-based measure of economic resilience, not a confidence
+// percentage. Raw expected economics and dealer fit remain unchanged.
+const uncertainDeal:EngineInput={...base,valuation:{...base.valuation,currentBid:8000,targetResaleUsed:14100,costs:{auctionFee:800,transport:500,recon:0,detailAdmin:500,generalRiskReserve:0,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}},market:{count:20,closeCount:0,confidence:"Low",low:12000,median:14100,high:23600}};
+const uncertain=compareEconomics(uncertainDeal,lexusLegacy,100);
+assert.equal(uncertain.policyScore,100);
+assert.ok(uncertain.supportedScore!<uncertain.policyScore!);
+assert.equal(uncertain.supportedScore,uncertain.downsideScore);
+assert.equal(compareEconomics({...uncertainDeal,dealerFit:10},lexusLegacy,100).supportedScore,uncertain.supportedScore);
+const strong=compareEconomics({...uncertainDeal,market:{...uncertainDeal.market,count:10,closeCount:10,confidence:"High"}},lexusLegacy,100);
+assert.equal(strong.supportedScore,strong.policyScore);
+const moderatelySupported=compareEconomics({...uncertainDeal,market:{...uncertainDeal.market,count:10,closeCount:5,confidence:"Medium"}},lexusLegacy,100);
+assert.ok(moderatelySupported.supportedScore!>=moderatelySupported.downsideScore!&&moderatelySupported.supportedScore!<=moderatelySupported.policyScore!);
+console.log("Evidence-aware economics score and independent raw projection safeguards passed.");
