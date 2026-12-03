@@ -209,6 +209,7 @@ export async function POST(request: Request) {
   let latestCombinedEvidence: ReturnType<typeof buildAutoDevCompCandidates> | null = null;
   const targetMileage = Number(body.targetMileage || 0);
 
+  let configurationSearchStatus: "not-requested" | "completed" | "unsupported" = "not-requested";
   const targeted=Boolean(body.prioritizeConfiguration)&&!!trim&&!/^(base|unknown|unspecified)$/i.test(trim)&&targetMileage>0;
   if(targeted&&attempts.length)attempts.unshift({...attempts[0],label:"confirmed configuration and close mileage",yearMin:year,yearMax:year,targeted:true});
   const closeCount=(rows:AutoDevListing[])=>buildAutoDevCompCandidates(rows,target,targetMileage).comps.filter(c=>c.autoIncludeEligible&&c.equivalenceTier==="direct"&&normalizeVehicleText(c.trim)===normalizeVehicleText(trim)&&["exact","compatible"].includes(compareDrivetrain(target.drivetrain,c.marketCheckDetails?.drivetrain))&&c.year===year&&Math.abs(c.mileage-targetMileage)<=20000).length;
@@ -254,7 +255,7 @@ export async function POST(request: Request) {
       metadata: { provider: "auto_dev", discoveryModel: attempt.model, failed: !upstream.ok },
     });
     if (!upstream.ok) {
-      if(attempt.targeted && [400,422].includes(upstream.status))continue;
+      if(attempt.targeted && [400,422].includes(upstream.status)){configurationSearchStatus="unsupported";continue;}
       return NextResponse.json({
         error: "Auto.dev national discovery failed.",
         status: upstream.status,
@@ -263,6 +264,7 @@ export async function POST(request: Request) {
       }, { status: upstream.status });
     }
 
+    if(attempt.targeted) configurationSearchStatus="completed";
     lastAttempt = attempt;
     let batch = mapListings(payload);
     const total = typeof payload?.total === "number" ? payload.total : batch.length;
@@ -402,6 +404,7 @@ export async function POST(request: Request) {
     },
     discovery: {
       strategy: lastAttempt?.label || "exhausted",
+      configurationSearchStatus,
       attempts: attemptsResult,
       normalizedIdentityUsed: attemptsResult.some(a => a.model !== model),
     },

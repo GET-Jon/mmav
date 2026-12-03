@@ -32,6 +32,8 @@ import { VinDecodeCard } from "@/components/evaluation/vin-decode-card";
 import { VinPhotoCapture } from "@/components/evaluation/vin-photo-capture";
 import {
   describeMarketCheckAttempt,
+  configurationSearchScope,
+  needsConfigurationSearch,
   recommendCompSearchAction,
   type CompSearchReportEntry,
 } from "@/lib/evaluation/comp-search-orchestration";
@@ -723,6 +725,8 @@ type SavedEvaluationPayload = {
   conditionReviewStatus?: ConditionReviewStatus;
   notes?: string;
   refinementEvents?: RefinementEvent[];
+  completedConfigurationSearchScope?: string | null;
+  configurationSearchOutcome?: "completed" | "unsupported" | null;
 };
 
 type EvaluationStage = "vehicle" | "condition" | "market" | "verdict";
@@ -1162,7 +1166,8 @@ export function EvaluationWorkspace({
   const [vehicleThumbnailError, setVehicleThumbnailError] = useState("");
   const [bidLogicOpen, setBidLogicOpen] = useState(false);
   const [configurationDialogOpen,setConfigurationDialogOpen]=useState(false);
-  const [configurationSearchPending,setConfigurationSearchPending]=useState(false);
+  const [completedConfigurationSearchScope,setCompletedConfigurationSearchScope]=useState<string|null>(initialSavedPayload?.completedConfigurationSearchScope ?? null);
+  const [configurationSearchOutcome,setConfigurationSearchOutcome]=useState<"completed"|"unsupported"|null>(initialSavedPayload?.configurationSearchOutcome ?? null);
   const [configurationReassessed,setConfigurationReassessed]=useState<{before:{count:number;close:number;retail:number|null};after:{count:number;close:number;retail:number|null}}|null>(null);
   const pendingConfigurationReassessment=useRef<{count:number;close:number;retail:number|null}|null>(null);
   const [compMarketEditorOpen, setCompMarketEditorOpen] = useState(false);
@@ -1451,6 +1456,8 @@ export function EvaluationWorkspace({
         setComps(draft.comps);
       }
       if (Array.isArray(draft.refinementEvents)) setRefinementEvents(draft.refinementEvents);
+      setCompletedConfigurationSearchScope(typeof draft.completedConfigurationSearchScope === "string" ? draft.completedConfigurationSearchScope : null);
+      setConfigurationSearchOutcome(draft.configurationSearchOutcome === "completed" || draft.configurationSearchOutcome === "unsupported" ? draft.configurationSearchOutcome : null);
 
       if (Array.isArray(draft.selectedConditions)) {
         setSelectedConditions(draft.selectedConditions);
@@ -1580,6 +1587,8 @@ export function EvaluationWorkspace({
           evaluation,
           comps,
           refinementEvents,
+          completedConfigurationSearchScope,
+          configurationSearchOutcome,
           selectedConditions,
           conditionAssessments,
           conditionAssessmentsTouched,
@@ -1613,6 +1622,8 @@ export function EvaluationWorkspace({
     evaluation,
     comps,
     refinementEvents,
+    completedConfigurationSearchScope,
+    configurationSearchOutcome,
     selectedConditions,
     conditionAssessments,
     conditionAssessmentsTouched,
@@ -1848,6 +1859,11 @@ export function EvaluationWorkspace({
   const vehicleTrim = decodedVehicle?.trim || manualVehicle.trim || "";
   const confirmedConfiguration=decodedVehicle?.dealerConfirmedConfiguration||manualVehicle.dealerConfirmedConfiguration;
   const configurationValues:ConfigurationValues={trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||confirmedConfiguration?.drivetrain||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
+  const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
+  const configurationSearchPending=needsConfigurationSearch(currentConfigurationSearchScope,completedConfigurationSearchScope);
+  const configurationSearchNotice=currentConfigurationSearchScope && !configurationSearchPending
+    ? configurationSearchOutcome==="unsupported"?"Provider did not support the targeted filters; broader results were checked instead.":"Confirmed configuration search completed."
+    : null;
   const isPickup=/pickup|truck/i.test(decodedVehicle?.bodyClass||manualVehicle.bodyClass||"");
   function openConfigurationDialog(){setCompMarketEditorOpen(false);setConfigurationDialogOpen(true);}
   function applyConfiguration(values:ConfigurationValues){
@@ -1864,7 +1880,6 @@ export function EvaluationWorkspace({
     setConfigurationReassessed(null);
     setAutoDevDiscovery(null);
     setAutoDevDiscoveryStatus("");
-    setConfigurationSearchPending(!!values.trim);
     setShadowAnswers({scope:"",values:{}});
     setConfigurationDialogOpen(false);
   }
@@ -3390,7 +3405,7 @@ export function EvaluationWorkspace({
           // The canonical model family remains an alternate provider alias.
           model: vehicleModel || vehicleIdentityProfile?.modelFamily,
           trim: confirmedConfiguration?.trim || vehicleIdentityProfile?.variant || vehicleTrim,
-          prioritizeConfiguration: Boolean(confirmedConfiguration?.trim),
+          prioritizeConfiguration: configurationSearchPending,
           vin: String(decodedVehicle?.vin || vin || "").trim().toUpperCase(),
           providerAliases: [
             vehicleIdentityProfile?.modelFamily || "",
@@ -3423,7 +3438,11 @@ export function EvaluationWorkspace({
       }
 
       setAutoDevDiscovery(data);
-      setConfigurationSearchPending(false);
+      const configurationStatus=data.discovery?.configurationSearchStatus;
+      if(currentConfigurationSearchScope && (configurationStatus==="completed"||configurationStatus==="unsupported")){
+        setCompletedConfigurationSearchScope(currentConfigurationSearchScope);
+        setConfigurationSearchOutcome(configurationStatus);
+      }
       // Auto.dev and MarketCheck are independent listing sources. The server
       // applies strict identity/data qualification to Auto.dev candidates and
       // the client preserves manual dealer choices when merging both sources.
@@ -4146,6 +4165,8 @@ export function EvaluationWorkspace({
           compSummary,
           comps,
           refinementEvents,
+          completedConfigurationSearchScope,
+          configurationSearchOutcome,
           selectedConditions,
           conditionAssessments,
           conditionAssessmentsTouched,
@@ -4193,7 +4214,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
-    setConfigurationDialogOpen(false);setConfigurationReassessed(null);setConfigurationSearchPending(false);pendingConfigurationReassessment.current=null;
+    setConfigurationDialogOpen(false);setConfigurationReassessed(null);setCompletedConfigurationSearchScope(null);setConfigurationSearchOutcome(null);pendingConfigurationReassessment.current=null;
     failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
     refinementErrorRef.current = null;
@@ -4844,10 +4865,12 @@ export function EvaluationWorkspace({
   }
 
   async function searchConfirmedConfiguration(){
-    if(compSearchImproving||marketCheckLoading||autoDevDiscoveryLoading)return;
+    if(!configurationSearchPending||retryInFlightRef.current||compSearchImproving||marketCheckLoading||autoDevDiscoveryLoading)return;
+    retryInFlightRef.current=true;
+    failedSearchRetryRef.current=null;
     beginRefinement("search","manual");setCompSearchHandedOff(true);setCompSearchImproving(true);
     setCompSearchImprovementStatus("Searching for the confirmed trim, model year and mileage…");
-    try{await runAutoDevDiscovery();}finally{setCompSearchImproving(false);}
+    try{await runAutoDevDiscovery();}finally{retryInFlightRef.current=false;setCompSearchImproving(false);}
   }
 
   async function improveCompSearch(isAutomatic = false, coverageBudget = 0) {
@@ -5387,7 +5410,7 @@ export function EvaluationWorkspace({
         }
       : rawCompSearchRecommendation;
 
-  const recommendedCompSearchExhausted = automaticCompSearchCompleted &&
+  const recommendedCompSearchExhausted = !configurationSearchPending && automaticCompSearchCompleted &&
     compSearchRecommendation.action === "manual-review";
 
   const compNextStep = {
@@ -5446,7 +5469,7 @@ export function EvaluationWorkspace({
   // Start the single budgeted improvement pass once the initial market results
   // have settled. The key prevents repeated provider calls on re-renders.
   useEffect(() => {
-    if (activeStage !== "market" || !marketCheckSearchMeta || marketCheckLoading ||
+    if (activeStage !== "market" || configurationSearchPending || !marketCheckSearchMeta || marketCheckLoading ||
         evaluationRunning || compSearchImproving || autoDevDiscoveryLoading || compSearchHandedOff ||
         automaticCompSearchCompleted || !draftReady || !targetMileage ||
         (primaryMarket && searchCoverage.needsCrossCheck ? automaticMarketPassFinished : (
@@ -5460,7 +5483,7 @@ export function EvaluationWorkspace({
   // Runs when initial MarketCheck results finish; internal guards prevent repeat requests.
   }, [activeStage, marketCheckLoading, evaluationRunning, compSearchImproving, autoDevDiscoveryLoading,
       marketCheckSearchMeta, compSearchHandedOff, automaticCompSearchCompleted,
-      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage]);
+      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage, configurationSearchPending]);
 
   const compActionButtonLabels: Record<string, string> = {
     "expand-geography": "Search Additional Nearby Markets →",
@@ -6663,22 +6686,29 @@ export function EvaluationWorkspace({
                     <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Pricing listings used</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.count??compSummary.includedCount}</div>{!compSearchImproving&&lastSearch&&lastSearch.status!=="failed"&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} net change</p>}</div>
                   </div>
                   {!compSearchImproving&&lastSearch&&<div className="mt-2 text-xs font-semibold text-slate-600">{lastSearch.origin==="automatic"?"Automatic search":lastSearch.origin==="manual"?"Your search":"Previous search"} · {lastSearch.status==="failed"?"Existing evidence retained":lastSearch.beforeSelected===0?"Initial results":`${lastSearch.newUnique} new candidates · ${lastSearch.newRegions.length} new search areas`}</div>}
-                  {compSearchImproving?<p className="mt-2 text-xs font-medium text-slate-600">{compSearchImprovementStatus||"Checking additional market evidence."}</p>:<details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Search result details</summary>{lastSearch&&lastSearch.beforeSelected>0&&<p className="mt-1">Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)} · Confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>}<p className="mt-1">{lastSearch?.status==="failed"?"Search coverage was interrupted; retry to check remaining evidence.":compSearchRecommendation.action==="discovered-markets"?`${remainingNationalMarketCount} additional markets available.`:compSearchRecommendation.reason}</p>{allReturnedModelsRejected&&<p>Provider listings were returned but rejected by model matching; this does not establish that no comparable vehicles exist.</p>}</details>}
+                  {compSearchImproving?<p className="mt-2 text-xs font-medium text-slate-600">{compSearchImprovementStatus||"Checking additional market evidence."}</p>:<details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Search result details</summary>{lastSearch&&lastSearch.beforeSelected>0&&<p className="mt-1">Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)} · Confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>}<p className="mt-1">{configurationSearchPending?"A search for the confirmed configuration is still available.":lastSearch?.status==="failed"?"Search coverage was interrupted; retry to check remaining evidence.":compSearchRecommendation.action==="discovered-markets"?`${remainingNationalMarketCount} additional markets available.`:compSearchRecommendation.reason}</p>{allReturnedModelsRejected&&<p>Provider listings were returned but rejected by model matching; this does not establish that no comparable vehicles exist.</p>}</details>}
                   {!compSearchImproving && compSearchImprovementStatus && compSearchImprovementStatus.toLowerCase().includes("failed") ? (
                     <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{compSearchImprovementStatus}</p>
                   ) : null}
-                  {!compSearchImproving&&lastSearch?.status!=="failed"&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs"><strong>No search currently running. Opening this dialog does not launch another search.</strong><p className="mt-1 text-slate-600">{!vehicleTrim?"Confirm trim before spending on more searches.":compSearchRecommendation.action==="manual-review"?"Automatic options are exhausted. You can select additional markets manually.":compSearchRecommendation.reason}</p>{!vehicleTrim&&<button type="button" onClick={openConfigurationDialog} className="mt-2 w-full rounded-lg bg-blue-700 p-3 font-black text-white">Confirm Vehicle Configuration →</button>}{(compSearchRecommendation.action==="manual-review"||automaticCompSearchCompleted)&&<button type="button" onClick={()=>{setCompEditorTab("geography");const details=document.getElementById("manual-comp-search-controls") as HTMLDetailsElement|null;if(details){details.open=true;details.scrollIntoView({block:"nearest"});}}} className="mt-2 font-bold text-blue-700 underline">Search additional markets manually →</button>}</div>}
-                  {!compSearchImproving && lastSearch?.status === "failed" ? (
+                  {!compSearchImproving&&configurationSearchNotice&&<p className="mt-2 text-xs font-semibold text-slate-700">{configurationSearchNotice}</p>}
+                  {!compSearchImproving&&lastSearch?.status!=="failed"&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs"><strong>No search currently running. Opening this dialog does not launch another search.</strong><p className="mt-1 text-slate-600">{configurationSearchPending?"Your confirmed configuration has not yet been searched. Find closer matches by trim, year and mileage.":!vehicleTrim?"Confirm trim before spending on more searches.":compSearchRecommendation.action==="manual-review"?"Automatic geographic checks are complete. You can select additional markets manually.":compSearchRecommendation.reason}</p>{!vehicleTrim&&<button type="button" onClick={openConfigurationDialog} className="mt-2 w-full rounded-lg bg-blue-700 p-3 font-black text-white">Confirm Vehicle Configuration →</button>}{(!configurationSearchPending&&(compSearchRecommendation.action==="manual-review"||automaticCompSearchCompleted))&&<button type="button" onClick={()=>{setCompEditorTab("geography");const details=document.getElementById("manual-comp-search-controls") as HTMLDetailsElement|null;if(details){details.open=true;details.scrollIntoView({block:"nearest"});}}} className="mt-2 font-bold text-blue-700 underline">Search additional markets manually →</button>}</div>}
+                  {configurationSearchPending ? (
+                    <div className="mt-4 space-y-2">
+                      {!compSearchImproving && lastSearch?.status==="failed" && <p role="alert" className="text-xs font-semibold text-amber-800">Previous search interrupted. Existing listings are preserved; the confirmed configuration can still be searched.</p>}
+                      <button type="button" onClick={() => void searchConfirmedConfiguration()} disabled={compSearchImproving || marketCheckLoading || autoDevDiscoveryLoading} className="min-h-12 w-full rounded-xl bg-blue-700 px-3 py-3 text-sm font-black text-white disabled:opacity-50">{compSearchImproving ? "Searching…" : lastSearch?.status==="failed" ? "Retry Matching Configuration →" : "Find Matching Configuration →"}</button>
+                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); if(activeStage!=="verdict") void continueToVerdict(); }} disabled={compSearchImproving || verdictTransitioning} className="min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800 disabled:opacity-50">{activeStage==="verdict"?"Return to Verdict →":"Continue with Available Evidence →"}</button>
+                    </div>
+                  ) : !compSearchImproving && lastSearch?.status === "failed" ? (
                     <div className="mt-3 space-y-2">
                       <p role="alert" className="text-xs font-semibold text-amber-800">Search interrupted. Existing listings are preserved; additional coverage is unconfirmed.</p>
                       <button type="button" onClick={() => void retryFailedSearch()} disabled={marketCheckLoading || autoDevDiscoveryLoading} className="min-h-12 w-full rounded-xl bg-blue-700 px-3 py-3 text-sm font-black text-white">Retry Search</button>
-                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); void continueToVerdict(); }} className="min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800">Continue with Available Evidence →</button>
+                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); if(activeStage!=="verdict") void continueToVerdict(); }} className="min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800">Continue with Available Evidence →</button>
                     </div>
                   ) : compSearchRecommendation.action === "manual-review" || compSearchRecommendation.action === "complete" || (automaticCompSearchCompleted && !canContinueNationalSearch) ? (
-                    <button type="button" onClick={() => { setCompMarketEditorOpen(false); void continueToVerdict(); }}
+                    <button type="button" onClick={() => { setCompMarketEditorOpen(false); if(activeStage!=="verdict") void continueToVerdict(); }}
                       disabled={verdictTransitioning || compSearchImproving}
                       className="mt-4 min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800 hover:bg-blue-100 disabled:opacity-50">
-                      {verdictTransitioning ? "Opening Verdict…" : "Continue to Verdict →"}
+                      {verdictTransitioning ? "Opening Verdict…" : activeStage==="verdict"?"Return to Verdict →":"Continue to Verdict →"}
                     </button>
                   ) : (
                     <div className="mt-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
@@ -6688,10 +6718,10 @@ export function EvaluationWorkspace({
                         {compSearchImproving ? "Searching…" : "Search Further (Optional) →"}
                       </button>
                       <span className="shrink-0 text-center text-[11px] font-black uppercase tracking-widest text-slate-400">or</span>
-                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); void continueToVerdict(); }}
+                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); if(activeStage!=="verdict") void continueToVerdict(); }}
                         disabled={verdictTransitioning || compSearchImproving}
                         className="min-h-12 flex-1 rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800 hover:bg-blue-100 disabled:opacity-50">
-                        {verdictTransitioning ? "Opening Verdict…" : "Continue to Verdict →"}
+                        {verdictTransitioning ? "Opening Verdict…" : activeStage==="verdict"?"Return to Verdict →":"Continue to Verdict →"}
                       </button>
                     </div>
                   )}
@@ -8133,12 +8163,13 @@ export function EvaluationWorkspace({
                             {lastSearch.status==="failed"&&<><p>Additional coverage could not be confirmed. Existing listings are preserved.</p>{lastSearch.error&&<details><summary className="cursor-pointer">Technical details</summary><p>{lastSearch.error}</p></details>}</>}
                           </div>
                         </details>}
+                        {!compSearchImproving&&configurationSearchNotice&&<p className="mt-2 text-xs font-semibold text-slate-700">{configurationSearchNotice}</p>}
                         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-                          {(lastSearch?.status==="failed" || (primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff)) ? (
+                          {(configurationSearchPending || lastSearch?.status==="failed" || (primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff)) ? (
                             <>
                               <button
                                 type="button"
-                                onClick={() => lastSearch?.status==="failed" ? void retryFailedSearch() : configurationSearchPending ? void searchConfirmedConfiguration() : compSearchHandedOff
+                                onClick={() => configurationSearchPending ? void searchConfirmedConfiguration() : lastSearch?.status==="failed" ? void retryFailedSearch() : compSearchHandedOff
                                   ? openCompMarketEditor()
                                   : void improveCompSearch()}
                                 disabled={compSearchImproving || marketCheckLoading || autoDevDiscoveryLoading ||
@@ -8146,7 +8177,7 @@ export function EvaluationWorkspace({
                                     compSearchRecommendation.action !== "manual-review")}
                                 className="flex-1 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-black text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:border disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                               >
-                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : configurationSearchPending ? "Find Matching Configuration" : compSearchHandedOff ? "Improve Search" : compSearchRecommendation.action==="complete"?"Review Comparisons":compSearchRecommendation.action==="manual-review"?"Review Search Settings":compSearchRecommendation.action==="expand-geography"?"Search Nearby Markets":compSearchRecommendation.action==="national-discovery"?"Search Nationwide":compSearchRecommendation.action==="discovered-markets"?"Verify National Markets":"Improve Vehicle Match"}
+                                {compSearchImproving ? "Running Search…" : configurationSearchPending ? "Find Matching Configuration" : lastSearch?.status==="failed" ? "Retry Search" : compSearchHandedOff ? "Improve Search" : compSearchRecommendation.action==="complete"?"Review Comparisons":compSearchRecommendation.action==="manual-review"?"Review Search Settings":compSearchRecommendation.action==="expand-geography"?"Search Nearby Markets":compSearchRecommendation.action==="national-discovery"?"Search Nationwide":compSearchRecommendation.action==="discovered-markets"?"Verify National Markets":"Improve Vehicle Match"}
                               </button>
                               <span className="text-center text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">or</span>
                             </>
@@ -8154,7 +8185,7 @@ export function EvaluationWorkspace({
                           <button
                             type="button"
                             onClick={() => void continueToVerdict()}
-                            disabled={verdictTransitioning || Boolean(primaryMarket && searchCoverage.needsCrossCheck && !automaticMarketPassFinished && !compSearchHandedOff && !automaticCompSearchCompleted && draftReady && targetMileage && marketCheckSearchMeta)}
+                            disabled={verdictTransitioning || Boolean(!configurationSearchPending && primaryMarket && searchCoverage.needsCrossCheck && !automaticMarketPassFinished && !compSearchHandedOff && !automaticCompSearchCompleted && draftReady && targetMileage && marketCheckSearchMeta)}
                             className="flex-1 rounded-lg border border-blue-200 bg-white px-4 py-2.5 text-xs font-black text-blue-700 transition hover:bg-blue-50 disabled:cursor-wait disabled:opacity-70"
                           >
                             {verdictTransitioning ? "Building Verdict…" : "Continue to Verdict →"}
