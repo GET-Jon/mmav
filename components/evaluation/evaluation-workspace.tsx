@@ -1859,7 +1859,7 @@ export function EvaluationWorkspace({
   const vehicleTrim = decodedVehicle?.trim || manualVehicle.trim || "";
   const confirmedConfiguration=decodedVehicle?.dealerConfirmedConfiguration||manualVehicle.dealerConfirmedConfiguration;
   const configurationValues:ConfigurationValues={trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||confirmedConfiguration?.drivetrain||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
-  const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
+  const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType||"",drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
   const configurationSearchPending=needsConfigurationSearch(currentConfigurationSearchScope,completedConfigurationSearchScope);
   const configurationSearchNotice=currentConfigurationSearchScope && !configurationSearchPending
     ? configurationSearchOutcome==="unsupported"?"Provider did not support the targeted filters; broader results were checked instead.":"Confirmed configuration search completed."
@@ -3498,7 +3498,7 @@ export function EvaluationWorkspace({
             summary: status,
             details: attempts.map(
               (attempt: any) =>
-                String(attempt.label || attempt.model || "Vehicle identity") +
+                String(attempt.label || "Vehicle identity") + (attempt.model ? " · " + attempt.model : "") + (attempt.trimFilter ? " · " + attempt.trimFilter : "") +
                 ": " +
                 Number(attempt.total || attempt.returned || 0) +
                 " found",

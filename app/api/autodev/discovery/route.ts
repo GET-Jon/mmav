@@ -9,14 +9,14 @@ import {
   type VehicleIdentity,
   type VehicleEquivalenceTier,
 } from "@/lib/marketcheck/vehicle-equivalence";
-import { resolveSemanticFuelType, compareDrivetrain, normalizeVehicleText } from "@/lib/marketcheck/vehicle-identity";
+import { resolveSemanticFuelType, compareDrivetrain, corePowertrainTrim, resolvePowertrain } from "@/lib/marketcheck/vehicle-identity";
 import { buildAutoDevCompCandidates } from "@/lib/autodev/qualified-comps";
-import { buildDiscoveryModels } from "@/lib/autodev/discovery-models";
+import { buildDiscoveryModels, buildTargetedDiscoveryQueries } from "@/lib/autodev/discovery-models";
 
 export const dynamic = "force-dynamic";
 
 type AutoDevListing = { vin: string | null; year: number | null; make: string | null; model: string | null; trim: string | null; drivetrain: string | null; fuelType: string | null; bodyType: string | null; price: number | null; miles: number | null; dealer: string | null; city: string | null; state: string | null; zip: string | null; url: string | null; longitude: number | null; latitude: number | null; equivalenceTier?: VehicleEquivalenceTier; };
-type DiscoveryAttempt = { label: string; make: string; model: string; yearMin: number; yearMax: number; targeted?: boolean };
+type DiscoveryAttempt = { label: string; make: string; model: string; yearMin: number; yearMax: number; targeted?: boolean; queryTrim?: string };
 
 function toNumber(value: unknown): number | null { if (value === null || value === undefined || String(value).trim() === "") return null; const parsed = Number(value); return Number.isFinite(parsed) ? parsed : null; }
 function haversineMiles(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
@@ -196,7 +196,7 @@ export async function POST(request: Request) {
     yearMax,
   }));
   const attemptsResult: Array<{
-    label: string; model: string; returned: number; total: number;
+    label: string; model: string; trimFilter?: string; returned: number; total: number;
     directNear: number; supporting: number; qualifiedCandidates: number;
     autoSelected: number; missingPriceOrMileage: number;
     identityRejected: number; outOfYearRange: number;
@@ -211,8 +211,21 @@ export async function POST(request: Request) {
 
   let configurationSearchStatus: "not-requested" | "completed" | "unsupported" = "not-requested";
   const targeted=Boolean(body.prioritizeConfiguration)&&!!trim&&!/^(base|unknown|unspecified)$/i.test(trim)&&targetMileage>0;
-  if(targeted&&attempts.length)attempts.unshift({...attempts[0],label:"confirmed configuration and close mileage",yearMin:year,yearMax:year,targeted:true});
-  const closeCount=(rows:AutoDevListing[])=>buildAutoDevCompCandidates(rows,target,targetMileage).comps.filter(c=>c.autoIncludeEligible&&c.equivalenceTier==="direct"&&normalizeVehicleText(c.trim)===normalizeVehicleText(trim)&&["exact","compatible"].includes(compareDrivetrain(target.drivetrain,c.marketCheckDetails?.drivetrain))&&c.year===year&&Math.abs(c.mileage-targetMileage)<=20000).length;
+  if(targeted&&attempts.length)attempts.unshift(...buildTargetedDiscoveryQueries({make,model,trim,fuelType:target.fuelType||"",providerAliases}).map((query,index)=>({
+    label:index===0?"confirmed configuration and close mileage":"confirmed configuration with provider alias",
+    make,model:query.model,queryTrim:query.trim,yearMin:year,yearMax:year,targeted:true,
+  })));
+  const targetPower=resolvePowertrain(target);
+  const targetGrade=corePowertrainTrim(trim,targetPower.fuel,make);
+  const closeCount=(rows:AutoDevListing[])=>buildAutoDevCompCandidates(rows,target,targetMileage).comps.filter(c=>{
+    // Candidate make was independently checked by the equivalence gate.
+    const power=resolvePowertrain({make,model:c.model,trim:c.trim,fuelType:c.marketCheckDetails?.fuelType});
+    return c.autoIncludeEligible&&c.equivalenceTier==="direct"&&!!targetGrade&&
+      !!targetPower.fuel&&!targetPower.unverified&&!power.unverified&&power.fuel===targetPower.fuel&&
+      corePowertrainTrim(c.trim,power.fuel,make)===targetGrade&&
+      ["exact","compatible"].includes(compareDrivetrain(target.drivetrain,c.marketCheckDetails?.drivetrain))&&
+      c.year===year&&Math.abs(c.mileage-targetMileage)<=20000;
+  }).length;
   for (const [attemptIndex, attempt] of attempts.entries()) {
     if(callsMade>=6)break;
     const providerAllowance = await checkUsageAllowance({
@@ -239,7 +252,7 @@ export async function POST(request: Request) {
       "limit": "20",
       "sort": "updatedAt.desc",
     });
-    if(attempt.targeted){params.set("vehicle.trim",trim);params.set("retailListing.miles",`${Math.max(0,targetMileage-20000)}-${targetMileage+20000}`);}
+    if(attempt.targeted){params.set("vehicle.trim",attempt.queryTrim||trim);params.set("retailListing.miles",`${Math.max(0,targetMileage-20000)}-${targetMileage+20000}`);}
     const upstream = await fetch(`https://api.auto.dev/listings?${params}`, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
       cache: "no-store",
@@ -255,7 +268,7 @@ export async function POST(request: Request) {
       metadata: { provider: "auto_dev", discoveryModel: attempt.model, failed: !upstream.ok },
     });
     if (!upstream.ok) {
-      if(attempt.targeted && [400,422].includes(upstream.status)){configurationSearchStatus="unsupported";continue;}
+      if(attempt.targeted && [400,422].includes(upstream.status)){if(configurationSearchStatus!=="completed")configurationSearchStatus="unsupported";continue;}
       return NextResponse.json({
         error: "Auto.dev national discovery failed.",
         status: upstream.status,
@@ -277,7 +290,7 @@ export async function POST(request: Request) {
     if (
       total > batch.length && batch.length > 0 &&
       (targeted?closeCount(batch):buildAutoDevCompCandidates(batch, target, targetMileage).diagnostics.autoIncluded) < 4 &&
-      callsMade < 6
+      callsMade < 6 && (!targeted || 6-callsMade > attempts.slice(attemptIndex+1).filter(a=>a.targeted).length)
     ) {
       const pageAllowance = await checkUsageAllowance({
         supabase: admin, userId: user.id, kind: "provider_api_call",
@@ -342,7 +355,7 @@ export async function POST(request: Request) {
     const combined = buildAutoDevCompCandidates(listings, target, targetMileage);
     latestCombinedEvidence = combined;
     attemptsResult.push({
-      label: attempt.label, model: attempt.model,
+      label: attempt.label, model: attempt.model, trimFilter: attempt.queryTrim,
       returned: batch.length, total,
       directNear: tiers.filter(t => t === "direct" || t === "near").length,
       supporting: tiers.filter(t => t === "supporting").length,

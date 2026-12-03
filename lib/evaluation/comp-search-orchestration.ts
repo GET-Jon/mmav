@@ -1,3 +1,5 @@
+import { hasPropulsionRetrievalTranslation } from "../autodev/discovery-models";
+
 export type CompSearchAction =
   | "complete"
   | "broaden-vehicle"
@@ -49,13 +51,14 @@ export type CompSearchReportEntry = {
 export function configurationSearchScope(input: {
   year: string | number; make: string; model: string; vin?: string;
   mileage: number; trim?: string; drivetrain?: string; cab?: string;
-  bed?: string; cylinders?: string;
+  bed?: string; cylinders?: string; fuelType?: string;
 }): string | null {
   const normalize = (value: unknown) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!input.year || !input.make || !input.model || !(input.mileage > 0) ||
       !normalize(input.trim) || /^(base|unknown|unspecified)$/.test(normalize(input.trim))) return null;
   return JSON.stringify([input.year, input.make, input.model, input.vin, input.mileage,
-    input.trim, input.drivetrain, input.cab, input.bed, input.cylinders].map(normalize));
+    input.trim, input.drivetrain, input.cab, input.bed, input.cylinders,
+    ...(hasPropulsionRetrievalTranslation({...input,trim:input.trim||""})?["propulsion-retrieval-v2"]:[])].map(normalize));
 }
 
 export function needsConfigurationSearch(scope: string | null, completedScope: string | null): boolean {

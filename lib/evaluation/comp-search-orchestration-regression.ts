@@ -30,5 +30,11 @@ export function assertCompSearchIntelligenceRegressionCases() {
   if(needsConfigurationSearch(configurationSearchScope({...subject,trim:""}),null)) throw new Error("Missing confirmation should not recommend targeted search");
   const pickup={year:2019,make:"Ford",model:"F-150",mileage:124000,trim:"XLT",cab:"Regular",bed:"6.5"};
   if(!needsConfigurationSearch(configurationSearchScope({...pickup,cab:"Crew"}),configurationSearchScope(pickup))) throw new Error("Pickup configuration change must reopen eligibility");
-  return {passed:cases.length+9};
+  const hybrid={year:2020,make:"Toyota",model:"RAV4",mileage:60000,trim:"XLE HV",drivetrain:"4wd",fuelType:"hybrid"};
+  const oldHybridScope=JSON.stringify(["2020","toyota","rav4","","60000","xle hv","4wd","","",""]);
+  const newHybridScope=configurationSearchScope(hybrid);
+  if(!needsConfigurationSearch(newHybridScope,oldHybridScope)) throw new Error("New propulsion retrieval must reopen an old unnormalized hybrid search");
+  if(needsConfigurationSearch(newHybridScope,newHybridScope)) throw new Error("Refined search cannot repeat after completion");
+  if(configurationSearchScope({...subject,fuelType:"electric"})!==scope) throw new Error("Successful dedicated EV scope must not change");
+  return {passed:cases.length+12};
 }
