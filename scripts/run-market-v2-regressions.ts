@@ -199,3 +199,22 @@ const hybridComp=(id:string,fuelType:string,heading?:string)=>comp(id,{year:2020
 const hybridMarket=run([hybridComp("hev","Hybrid"),hybridComp("ice","Gasoline"),hybridComp("unknown",""),hybridComp("title","Gasoline","Toyota RAV4 Hybrid XLE"),hybridComp("phev","PHEV")],{make:"Toyota",model:"RAV4",year:2020,mileage:60000,trim:"XLE HV",fuel:"Gasoline",drive:"AWD"});
 assert.equal(hybridMarket.count,1);assert.equal(hybridMarket.closeCount,1);
 console.log("Cross-manufacturer powertrain and valuation isolation safeguards passed.");
+
+// Generic trim recovery is evidence, not automatic verification.
+import { recoverGenericConfiguration } from "../lib/decision-engine/configuration-resolution";
+assert.equal(recoverGenericConfiguration("Performance","Base","2020 Tesla Model 3 Performance AWD","Model 3"),"Performance");
+assert.equal(recoverGenericConfiguration("Performance","Base","2020 Tesla Model 3 Long Range AWD","Model 3"),"Long Range");
+assert.equal(recoverGenericConfiguration("Performance","Base","2020 Tesla Model 3 Performance package","Model 3"),null);
+assert.equal(recoverGenericConfiguration("Performance","Long Range","2020 Tesla Model 3 Performance","Model 3"),null);
+assert.equal(recoverGenericConfiguration("P300","Base","2019 Range Rover Velar P300","Range Rover Velar"),"P300");
+assert.equal(recoverGenericConfiguration("Premium Plus","Base","2019 Audi A4 Premium Plus","A4"),"Premium Plus");
+const evComp=(id:string,trim:string,heading:string,price=22000)=>comp(id,{year:2021,model:"Model 3",trim,mileage:100000,askingPrice:price,marketCheckDetails:{fuelType:"Electric",drivetrain:"AWD",heading}});
+const evInput={make:"Tesla",model:"Model 3",year:2021,mileage:100000,trim:"Performance",fuel:"Electric",drive:"AWD",confirmedConfiguration:{trim:"Performance"}};
+const inferredEV=run([evComp("generic","Base","2021 Tesla Model 3 Performance AWD")],evInput);
+assert.equal(inferredEV.closeCount,0);
+assert.equal(inferredEV.peers[0].sameConfiguration,true);
+assert.equal(inferredEV.peers[0].resolvedTrim,"Performance");
+const evCohort=run([evComp("a","Performance","2021 Tesla Model 3 Performance"),evComp("b","Performance","2021 Tesla Model 3 Performance"),...Array.from({length:40},(_,i)=>evComp("related"+i,"Long Range","2021 Tesla Model 3 Long Range",40000))],evInput);
+assert.ok(evCohort.retail!<30000);
+assert.equal(evCohort.closeCount,2);
+console.log("Shared generic-grade recovery and configuration cohort safeguards passed.");

@@ -1162,6 +1162,7 @@ export function EvaluationWorkspace({
   const [vehicleThumbnailError, setVehicleThumbnailError] = useState("");
   const [bidLogicOpen, setBidLogicOpen] = useState(false);
   const [configurationDialogOpen,setConfigurationDialogOpen]=useState(false);
+  const [configurationSearchPending,setConfigurationSearchPending]=useState(false);
   const [configurationReassessed,setConfigurationReassessed]=useState<{before:{count:number;close:number;retail:number|null};after:{count:number;close:number;retail:number|null}}|null>(null);
   const pendingConfigurationReassessment=useRef<{count:number;close:number;retail:number|null}|null>(null);
   const [compMarketEditorOpen, setCompMarketEditorOpen] = useState(false);
@@ -1861,6 +1862,9 @@ export function EvaluationWorkspace({
     // Do not start a fresh paid search or reset condition, cost, VIN or comps.
     setCompSearchHandedOff(true);
     setConfigurationReassessed(null);
+    setAutoDevDiscovery(null);
+    setAutoDevDiscoveryStatus("");
+    setConfigurationSearchPending(!!values.trim);
     setShadowAnswers({scope:"",values:{}});
     setConfigurationDialogOpen(false);
   }
@@ -3385,7 +3389,8 @@ export function EvaluationWorkspace({
           // Search the exact derivative first (TTS, M4, RAV4 Prime, etc.).
           // The canonical model family remains an alternate provider alias.
           model: vehicleModel || vehicleIdentityProfile?.modelFamily,
-          trim: vehicleIdentityProfile?.variant || vehicleTrim,
+          trim: confirmedConfiguration?.trim || vehicleIdentityProfile?.variant || vehicleTrim,
+          prioritizeConfiguration: Boolean(confirmedConfiguration?.trim),
           vin: String(decodedVehicle?.vin || vin || "").trim().toUpperCase(),
           providerAliases: [
             vehicleIdentityProfile?.modelFamily || "",
@@ -3418,6 +3423,7 @@ export function EvaluationWorkspace({
       }
 
       setAutoDevDiscovery(data);
+      setConfigurationSearchPending(false);
       // Auto.dev and MarketCheck are independent listing sources. The server
       // applies strict identity/data qualification to Auto.dev candidates and
       // the client preserves manual dealer choices when merging both sources.
@@ -3471,7 +3477,7 @@ export function EvaluationWorkspace({
             summary: status,
             details: attempts.map(
               (attempt: any) =>
-                String(attempt.model || "Vehicle identity") +
+                String(attempt.label || attempt.model || "Vehicle identity") +
                 ": " +
                 Number(attempt.total || attempt.returned || 0) +
                 " found",
@@ -4187,7 +4193,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
-    setConfigurationDialogOpen(false);setConfigurationReassessed(null);pendingConfigurationReassessment.current=null;
+    setConfigurationDialogOpen(false);setConfigurationReassessed(null);setConfigurationSearchPending(false);pendingConfigurationReassessment.current=null;
     failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
     refinementErrorRef.current = null;
@@ -4837,7 +4843,15 @@ export function EvaluationWorkspace({
     }
   }
 
+  async function searchConfirmedConfiguration(){
+    if(compSearchImproving||marketCheckLoading||autoDevDiscoveryLoading)return;
+    beginRefinement("search","manual");setCompSearchHandedOff(true);setCompSearchImproving(true);
+    setCompSearchImprovementStatus("Searching for the confirmed trim, model year and mileage…");
+    try{await runAutoDevDiscovery();}finally{setCompSearchImproving(false);}
+  }
+
   async function improveCompSearch(isAutomatic = false, coverageBudget = 0) {
+    if(!isAutomatic&&configurationSearchPending&&coverageBudget===0){await searchConfirmedConfiguration();return;}
     if (
       compSearchImproving ||
       marketCheckLoading ||
@@ -6615,7 +6629,7 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
-      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} pickup={isPickup} onClose={()=>setConfigurationDialogOpen(false)} onApply={applyConfiguration}/>}
+      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} onClose={()=>setConfigurationDialogOpen(false)} onApply={applyConfiguration}/>}
       {compMarketEditorOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6 backdrop-blur-sm">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -8124,15 +8138,15 @@ export function EvaluationWorkspace({
                             <>
                               <button
                                 type="button"
-                                onClick={() => lastSearch?.status==="failed" ? void retryFailedSearch() : compSearchHandedOff
+                                onClick={() => lastSearch?.status==="failed" ? void retryFailedSearch() : configurationSearchPending ? void searchConfirmedConfiguration() : compSearchHandedOff
                                   ? openCompMarketEditor()
                                   : void improveCompSearch()}
                                 disabled={compSearchImproving || marketCheckLoading || autoDevDiscoveryLoading ||
-                                  (!compSearchHandedOff && automaticCompSearchCompleted && !canContinueNationalSearch &&
+                                  (!configurationSearchPending && !compSearchHandedOff && automaticCompSearchCompleted && !canContinueNationalSearch &&
                                     compSearchRecommendation.action !== "manual-review")}
                                 className="flex-1 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-black text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:border disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                               >
-                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : compSearchHandedOff ? "Improve Search" : compSearchRecommendation.action==="complete"?"Review Comparisons":compSearchRecommendation.action==="manual-review"?"Review Search Settings":compSearchRecommendation.action==="expand-geography"?"Search Nearby Markets":compSearchRecommendation.action==="national-discovery"?"Search Nationwide":compSearchRecommendation.action==="discovered-markets"?"Verify National Markets":"Improve Vehicle Match"}
+                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : configurationSearchPending ? "Find Matching Configuration" : compSearchHandedOff ? "Improve Search" : compSearchRecommendation.action==="complete"?"Review Comparisons":compSearchRecommendation.action==="manual-review"?"Review Search Settings":compSearchRecommendation.action==="expand-geography"?"Search Nearby Markets":compSearchRecommendation.action==="national-discovery"?"Search Nationwide":compSearchRecommendation.action==="discovered-markets"?"Verify National Markets":"Improve Vehicle Match"}
                               </button>
                               <span className="text-center text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">or</span>
                             </>
@@ -8346,7 +8360,7 @@ export function EvaluationWorkspace({
                           Full comp set appears after Continue to Verdict.
                         </div>
                       </div>
-                      <MarketCompsTable comps={[...independentComps].sort((a, b) => Number(b.included) - Number(a.included) || b.qualityScore - a.qualityScore).slice(0, 5)} targetMileage={targetMileage} targetDrivetrain={vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType || null} assumptions={activeAssumptions} reviewPeers={primaryMarket?.peers} reviewTrace={primaryMarket?reviewTrace:undefined} subjectTrim={vehicleTrim} primaryCompIds={primaryMarket ? primaryMarket.peers.filter(p=>p.close).map(p=>p.id) : compSummary.primaryCompIds || []} onToggleIncluded={toggleCompIncluded} />
+                      <MarketCompsTable comps={independentComps} previewRows={5} targetMileage={targetMileage} targetDrivetrain={vehicleIdentityProfile?.drivetrain || decodedVehicle?.driveType || null} assumptions={activeAssumptions} reviewPeers={primaryMarket?.peers} reviewTrace={primaryMarket?reviewTrace:undefined} subjectTrim={vehicleTrim} primaryCompIds={primaryMarket ? primaryMarket.peers.filter(p=>p.close).map(p=>p.id) : compSummary.primaryCompIds || []} onToggleIncluded={toggleCompIncluded} />
                     </>
                   ) : null}
                 </div>
@@ -8388,7 +8402,7 @@ export function EvaluationWorkspace({
                       ["VIN", vin || "—"],
                       ["Mileage", targetMileage ? `${formatNumberInput(targetMileage)} mi` : "—"],
                       ["Drivetrain", configurationValues.drivetrain || "Unconfirmed"],
-                      ["Engine", configurationValues.cylinders ? configurationValues.cylinders+" cylinders" : "Unconfirmed"],
+                      ...(reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"?[]:[["Engine", configurationValues.cylinders ? configurationValues.cylinders+" cylinders" : "Unconfirmed"]]),
                       ["Trim", vehicleTrim || "Unconfirmed"],
                       ...(isPickup?[["Cab",configurationValues.cab||"Unconfirmed"],["Bed",configurationValues.bed?configurationValues.bed+" ft":"Unconfirmed"]]:[]),
                       ["Source", auctionSite || "—"],
@@ -8478,7 +8492,7 @@ export function EvaluationWorkspace({
                 <article className="flex h-full flex-col rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)]">
                   <h2 className="text-base font-black text-slate-950">Deal Snapshot</h2>
                   <div className="mt-4 grid grid-cols-2 gap-4">
-                    <button type="button" aria-label="View projected Deal Economics details (not valuation confidence)" title="Projected economics based on the current sale estimate and costs; not a confidence score" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Projected Deal Economics" score={primaryReview ? primaryReview.comparison.policyScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.policyScore === null : !hasEvaluationData || needsCompSearch} /></button>
+                    <button type="button" aria-label="View projected Deal Economics details (not valuation confidence)" title="Projected economics based on the current sale estimate and costs; not a confidence score" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Projected Deal Economics" score={primaryReview ? primaryReview.comparison.policyScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.policyScore === null : !hasEvaluationData || needsCompSearch} />{primaryMarket&&["Low","None"].includes(primaryMarket.confidence)&&<span className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900" title="Limited market evidence supports the projected resale assumption">⚠ Provisional</span>}</button>
                     <button type="button" aria-label="View Dealer Fit decision details" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Dealer Fit" score={primaryReview ? primaryFit.score : dealerFitScoreDisplay} tone="blue" isEmpty={!hasEvaluationData} /></button>
                   </div>
                   <button type="button" aria-label="View Current Market Age decision details" onClick={() => setWhyLotLogicOpen(true)} className="mt-4 w-full border-t border-slate-100 pt-4 text-left transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600">

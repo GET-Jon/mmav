@@ -50,3 +50,24 @@ export function compareDerivativeTrim(model:string|undefined, target:string|null
   if (tokens.length===1) return { exact:true, note:"Model derivative and reported drivetrain align; provider places the drivetrain in the trim field." };
   return { exact:false, note:`Model derivative and reported drivetrain align; additional provider suffix "${tokens.slice(1).join(" ").toUpperCase()}" is unverified. No trim equivalence or premium is assumed.` };
 }
+
+/** Generic provider labels are not proof of a grade. Recover a reported grade
+ * only from an affirmative model-specific heading, never from equipment prose. */
+export function genericProviderTrim(value:unknown) {
+  return !normalizeVehicleText(value)||/^(base|unknown|unspecified|unavailable|n a)$/.test(normalizeVehicleText(value));
+}
+export function recoverGenericConfiguration(target:string|null|undefined,structured:string|null|undefined,heading:string|null|undefined,model:string|undefined){
+  if(!genericProviderTrim(structured)||genericProviderTrim(target))return null;
+  const h=normalizeVehicleText(heading),m=normalizeVehicleText(model),t=normalizeVehicleText(target);
+  if(!m||!h||/\b(not|style|look|replica|clone|conversion|package|upgrade|spoiler|badged)\b/.test(h))return null;
+  const phrase=(hay:string,needle:string)=>(" "+hay+" ").includes(" "+needle+" ");
+  if(!phrase(h,m))return null;
+  // Target grade and common explicit derivative descriptors. Longest match wins;
+  // multiple incompatible claims are unresolved, not a forced match.
+  const grades=[...new Set([t,"performance","long range","standard range plus","standard range","extended range","premium plus","limited","xle","xse","p250","p300","p400","2 0t","3 0t"])].filter(Boolean).sort((a,b)=>b.length-a.length);
+  const suffix=h.slice(h.indexOf(m)+m.length).trim();
+  const matches=grades.filter(g=>phrase(suffix,g));
+  const distinct=matches.filter(g=>!matches.some(x=>x!==g&&phrase(x,g)));
+  if(distinct.length!==1)return null;
+  return distinct[0]===t?target!:distinct[0].replace(/\b\w/g,c=>c.toUpperCase());
+}

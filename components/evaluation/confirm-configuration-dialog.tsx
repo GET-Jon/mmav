@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 export type ConfigurationValues={trim:string;cylinders:string;drivetrain:string;cab:string;bed:string};
-export function ConfirmConfigurationDialog({vehicle,initial,pickup,onClose,onApply}:{vehicle:string;initial:ConfigurationValues;pickup:boolean;onClose:()=>void;onApply:(values:ConfigurationValues)=>void}){
+export function ConfirmConfigurationDialog({vehicle,initial,pickup,electric=false,onClose,onApply}:{vehicle:string;initial:ConfigurationValues;pickup:boolean;electric?:boolean;onClose:()=>void;onApply:(values:ConfigurationValues)=>void}){
   const [values,setValues]=useState(initial);
   const field=(key:keyof ConfigurationValues,label:string,options?:{value:string;label:string}[])=>{
     const fixed=(key==="cylinders"||key==="drivetrain")&&!!initial[key];
@@ -12,7 +12,7 @@ export function ConfirmConfigurationDialog({vehicle,initial,pickup,onClose,onApp
   return <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"><section role="dialog" aria-modal="true" aria-label="Confirm vehicle configuration" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onKeyDown={e=>{if(e.key==="Escape")onClose();}}>
     <div className="flex items-start justify-between gap-4"><div><h2 className="text-lg font-black">Confirm vehicle configuration</h2><p className="text-xs text-slate-500">{vehicle}</p></div><button type="button" onClick={onClose} className="rounded-lg border px-3 py-1 text-xs font-bold">Close</button></div>
     <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Information you enter is treated as dealer-confirmed and may directly affect comparable selection, valuation and purchase recommendations. Leave unknown information blank.</p>
-    <div className="mt-4 space-y-3">{field("trim","Trim")}{field("cylinders","Engine cylinders",[4,5,6,8,10,12].map(n=>({value:String(n),label:String(n)})))}{field("drivetrain","Drivetrain",["FWD","RWD","AWD","4WD"].map(v=>({value:v,label:v})))}{pickup&&<>{field("cab","Cab configuration",[{value:"crew",label:"Crew cab"},{value:"extended",label:"Extended cab"},{value:"regular",label:"Regular cab"}])}{field("bed","Bed length (feet)",["5","5.5","6","6.5","6.75","8"].map(v=>({value:v,label:v+" ft"})))}</>}</div>
+    <div className="mt-4 space-y-3">{field("trim","Trim")}{!electric&&field("cylinders","Engine cylinders",[4,5,6,8,10,12].map(n=>({value:String(n),label:String(n)})))}{field("drivetrain","Drivetrain",["FWD","RWD","AWD","4WD"].map(v=>({value:v,label:v})))}{pickup&&<>{field("cab","Cab configuration",[{value:"crew",label:"Crew cab"},{value:"extended",label:"Extended cab"},{value:"regular",label:"Regular cab"}])}{field("bed","Bed length (feet)",["5","5.5","6","6.5","6.75","8"].map(v=>({value:v,label:v+" ft"})))}</>}</div>
     <p className="mt-4 text-xs text-slate-500">Existing listings will be reassessed without purchasing a new search. Condition, mileage, VIN and bid stay unchanged.</p>
     <button type="button" disabled={JSON.stringify(values)===JSON.stringify(initial)} onClick={()=>onApply({...values,trim:values.trim.trim()})} className="mt-3 w-full rounded-xl bg-blue-700 p-3 text-sm font-black text-white disabled:opacity-50">Confirm &amp; Reassess Market</button>
   </section></div>;

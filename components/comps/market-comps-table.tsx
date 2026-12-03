@@ -264,11 +264,11 @@ function CompFitExplanation({
           </div>
         </div>
       ) : (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <details className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
+          <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-black uppercase tracking-[0.1em] text-amber-700">
-                What lowered this score
+                ▸ What lowered this score
               </div>
               <div className="mt-0.5 text-xs font-semibold text-amber-900">
                 Original retrieval relevance score — recorded before current pricing reassessment. Not a pricing-confidence percentage.
@@ -277,7 +277,7 @@ function CompFitExplanation({
             <div className="rounded-full bg-white px-3 py-1 text-xs font-black text-slate-700">
               Original {comp.qualityScore}/100
             </div>
-          </div>
+          </summary>
 
           {scoreImpactRows(comp).length ? (
             <div className="mt-3 divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white/80">
@@ -315,7 +315,7 @@ function CompFitExplanation({
               provider-text penalty is not counted in the final score.
             </div>
           ) : null}
-        </div>
+        </details>
       )}
 
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -393,7 +393,7 @@ export function MarketCompsTable({
   targetDrivetrain,
   assumptions,
   onToggleIncluded,
-  maxVisibleRows,
+  maxVisibleRows, previewRows,
   primaryCompIds = [],
   reviewPeers, reviewTrace, subjectTrim,
 }: {
@@ -403,6 +403,7 @@ export function MarketCompsTable({
   assumptions: Assumptions;
   onToggleIncluded: (id: string) => void;
   maxVisibleRows?: number;
+  previewRows?: number;
   primaryCompIds?: string[];
   reviewTrace?: import("@/lib/decision-engine/market-v2").MarketTrace[];
   subjectTrim?: string;
@@ -505,7 +506,7 @@ export function MarketCompsTable({
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {reviewPeers && <CompPowertrain comp={row.original}/>}
-              {reviewById.get(row.original.id)?.resolvedTrim&&<span title="Resolved from listing title; provider field retained in details" className="text-[9px] font-semibold text-blue-700">Title resolved ⓘ</span>}
+              {reviewById.get(row.original.id)?.resolvedTrim&&<span title="Resolved from available configuration evidence; provider field retained in details" className="text-[9px] font-semibold text-blue-700">Trim resolved ⓘ</span>}
               {!reviewPeers && <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ${tierTone(row.original)}`}
               >
@@ -593,14 +594,15 @@ export function MarketCompsTable({
         },
       },
       {
-        accessorKey: "qualityScore",
+        id: "qualityScore",
+        accessorFn: comp => {const peer=reviewById.get(comp.id);return reviewPeers?(peer?(peer.close?400:peer.sameConfiguration?300:200)+comp.qualityScore/100:comp.qualityScore/100):comp.qualityScore;},
         header: "Pricing Suitability",
         cell: ({ row }) => {
           const comp = row.original;
           const rejected = comp.equivalenceTier === "reject";
           const primary = primaryIds.has(comp.id);
           const peer = reviewById.get(comp.id);
-          const label = reviewPeers ? (peer?.close ? "Close pricing peer" : peer ? peer.classification : "Not used in valuation") : rejected
+          const label = reviewPeers ? (peer?.close ? "Close pricing peer" : peer ? (peer.sameConfiguration ? (peer.notes.some(n=>n.includes("not independently verified"))?"Reported configuration match":"Same configuration") : peer.classification) : "Not used in valuation") : rejected
             ? "Not suitable"
             : primary
               ? "Strong pricing peer"
@@ -700,7 +702,7 @@ export function MarketCompsTable({
             ))}
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
-            {table.getRowModel().rows.map((row) => (
+            {table.getRowModel().rows.slice(0,previewRows ?? comps.length).map((row) => (
               <tr
                 key={row.id}
                 tabIndex={0}
@@ -765,7 +767,7 @@ export function MarketCompsTable({
             </div>
 
             <div className="max-h-[calc(90vh-92px)] overflow-y-auto px-6 py-5">
-              {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from listing title</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
+              {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from configuration evidence</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
               {reviewTrace&&<section className={`mb-4 rounded-xl border p-4 ${reviewById.has(selectedComp.id)?"border-slate-200 bg-slate-50":"border-red-200 bg-red-50"}`}><div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Actual pricing qualification</div><h3 className="mt-1 font-black">{reviewById.get(selectedComp.id)?.close?"Close pricing peer":reviewById.has(selectedComp.id)?"Directional pricing evidence":"Not used in valuation"}</h3><ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-slate-700">{[...new Set([...(traceById.get(selectedComp.id)||[]),...(selectedComp.equivalenceReasons||[]).filter(r=>r!=="vehicle identity aligned")])].map(r=><li key={r}>{pricingReason(r)}</li>)}</ul></section>}
               <CompFitExplanation
                 comp={selectedComp}
