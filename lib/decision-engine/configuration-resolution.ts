@@ -35,3 +35,18 @@ export function resolveListingTrim(target:string|null|undefined, structured:stri
   if(!t||!s||t===s||!phrase(t,s)||!(phrase(h,t)||(t.endsWith(" "+s)&&phrase(h,s+" "+t.slice(0,-s.length).trim())))||!phrase(h,m)||/\b(not|style|look|replica|clone|conversion)\b/.test(h))return null;
   return target??null;
 }
+
+/** Describe provider field differences only when the derivative, drivetrain and
+ * other identity evidence have already been independently aligned. Unknown
+ * suffixes remain unverified; they never establish a trim premium or close peer.
+ */
+export function compareDerivativeTrim(model:string|undefined, target:string|null|undefined, candidate:string|null|undefined, drive:string|null) {
+  const derivative=normalizeVehicleText(model), a=normalizeVehicleText(target), b=normalizeVehicleText(candidate);
+  if (!/^(?=.*[a-z])(?=.*\d)[a-z0-9]+$/.test(derivative)||a===b) return null;
+  const other=a===derivative?b:b===derivative?a:null;
+  if (!other||!drive) return null;
+  const tokens=other.split(" ");
+  if (canonicalDrivetrain(tokens[0])!==drive) return null;
+  if (tokens.length===1) return { exact:true, note:"Model derivative and reported drivetrain align; provider places the drivetrain in the trim field." };
+  return { exact:false, note:`Model derivative and reported drivetrain align; additional provider suffix "${tokens.slice(1).join(" ").toUpperCase()}" is unverified. No trim equivalence or premium is assumed.` };
+}

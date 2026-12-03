@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchMarketSearchJson } from "@/lib/market-search-response";
 import Link from "next/link";
 import { MarketClarification } from "@/components/evaluation/market-clarification";
 import type { ClarificationResponses } from "@/lib/decision-engine/clarifications";
@@ -827,6 +828,8 @@ export function EvaluationWorkspace({
   );
   const pendingRefinementRef = useRef<{ before: RefinementSnapshot; action: "search" | "selection"; origin?: "automatic" | "manual" } | null>(null);
   const refinementErrorRef = useRef<string | null>(null);
+  const failedSearchRetryRef = useRef<{ provider: "marketcheck"; args: Parameters<typeof pullMarketCheckComps> } | { provider: "autodev" } | null>(null);
+  const retryInFlightRef = useRef(false);
   const [refinementTracking, setRefinementTracking] = useState(false);
 
   const [decodedVehicle, setDecodedVehicle] = useState<VinDecodeResult | null>(
@@ -2845,7 +2848,7 @@ export function EvaluationWorkspace({
     );
 
     try {
-      const response = await fetch("/api/marketcheck/search", {
+      const { response, data } = await fetchMarketSearchJson("/api/marketcheck/search", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2927,7 +2930,6 @@ export function EvaluationWorkspace({
         }),
       });
 
-      const data = await response.json();
 
       if (!response.ok) {
         const message = data.error || "MarketCheck search failed.";
@@ -3129,6 +3131,7 @@ export function EvaluationWorkspace({
       };
     } catch (error) {
       if (pendingRefinementRef.current) refinementErrorRef.current = error instanceof Error ? error.message : "MarketCheck search failed.";
+      failedSearchRetryRef.current = { provider: "marketcheck", args: [vehicleOverride, { ...options, mergeResults: true }] };
       setMarketCheckStatus(
         error instanceof Error ? error.message : "MarketCheck search failed.",
       );
@@ -3343,7 +3346,7 @@ export function EvaluationWorkspace({
     setAutoDevDiscoveryStatus("Scanning national inventory with Auto.dev...");
 
     try {
-      const response = await fetch("/api/autodev/discovery", {
+      const { response, data } = await fetchMarketSearchJson("/api/autodev/discovery", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3384,7 +3387,6 @@ export function EvaluationWorkspace({
         }),
       });
 
-      const data = await response.json();
 
       if (!response.ok) {
         throw new Error(data.error || "Auto.dev national discovery failed.");
@@ -3471,7 +3473,7 @@ export function EvaluationWorkspace({
           ? error.message
           : "Auto.dev national discovery failed.";
       if (pendingRefinementRef.current) refinementErrorRef.current = message;
-      setAutoDevDiscovery(null);
+      failedSearchRetryRef.current = { provider: "autodev" };
       setAutoDevDiscoveryStatus(message);
       setCompSearchHistory((current) =>
         [
@@ -4160,6 +4162,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
+    failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
     refinementErrorRef.current = null;
     pendingRefinementRef.current = null;
@@ -4854,6 +4857,29 @@ export function EvaluationWorkspace({
     : null;
   const hasLowCompConfidence = hasLimitedMarketEvidence;
 
+  async function retryFailedSearch() {
+    if (retryInFlightRef.current || compSearchImproving || marketCheckLoading || autoDevDiscoveryLoading) return;
+    retryInFlightRef.current = true;
+    const retry = failedSearchRetryRef.current;
+    failedSearchRetryRef.current = null;
+    beginRefinement("search", "manual");
+    setCompSearchHandedOff(true);
+    setAutomaticCompSearchCompleted(false);
+    setCompSearchImproving(true);
+    setCompSearchImprovementStatus("Retrying the interrupted search…");
+    try {
+      if (retry?.provider === "marketcheck") await pullMarketCheckComps(...retry.args);
+      else await runAutoDevDiscovery();
+      setCompSearchImprovementStatus(refinementErrorRef.current ? "Search interrupted. Existing listings are preserved." : "Search retry finished. Review the available evidence.");
+    } catch {
+      refinementErrorRef.current = "Search retry did not complete.";
+      setCompSearchImprovementStatus("Search interrupted. Existing listings are preserved.");
+    } finally {
+      retryInFlightRef.current = false;
+      setCompSearchImproving(false);
+    }
+  }
+
   async function improveCompSearch(isAutomatic = false, coverageBudget = 0) {
     if (
       compSearchImproving ||
@@ -4867,6 +4893,7 @@ export function EvaluationWorkspace({
       return;
     }
 
+    failedSearchRetryRef.current = null;
     beginRefinement("search", isAutomatic ? "automatic" : "manual");
     setCompSearchHandedOff(true);
     // Keep the search dialog visible so progress and results are not hidden.
@@ -4936,6 +4963,7 @@ export function EvaluationWorkspace({
           nationalBatches += 1;
           additionalMarketCheckCalls += Math.min(3, remainingNationalMarkets.length, additionalMarketCheckBudget - additionalMarketCheckCalls);
 
+          if (refinementErrorRef.current) return;
           if (!validation) break;
 
           latestIncludedCount = Number(
@@ -4988,6 +5016,7 @@ export function EvaluationWorkspace({
         );
 
         const broadened = await broadenCompVehicleMatch(searchOperationId);
+        if (refinementErrorRef.current) return;
         latestIncludedCount = Number(
           broadened?.includedCount || latestIncludedCount,
         );
@@ -5011,6 +5040,7 @@ export function EvaluationWorkspace({
           "Checking the next best nearby markets before going national…",
         );
         const expanded = await expandMarketCheckSearch(searchOperationId);
+        if (refinementErrorRef.current) return;
         additionalMarketCheckCalls += Math.min(3, compExpansionMarketsRemaining);
         latestIncludedCount = Number(
           expanded?.includedCount || latestIncludedCount,
@@ -5036,6 +5066,7 @@ export function EvaluationWorkspace({
 
       const discovery: typeof autoDevDiscovery =
         autoDevDiscovery || (await runAutoDevDiscovery());
+      if (refinementErrorRef.current) return;
 
       // Include strictly qualified national listings in the search decision
       // immediately, without waiting for a React state re-render. Avoid
@@ -5082,6 +5113,7 @@ export function EvaluationWorkspace({
           nationalBatches += 1;
           additionalMarketCheckCalls += Math.min(3, remainingNationalMarkets.length);
 
+          if (refinementErrorRef.current) return;
           if (!validation) break;
 
           latestIncludedCount = Number(
@@ -5124,6 +5156,10 @@ export function EvaluationWorkspace({
         ? `Search did not complete: ${error.message}`
         : "Search did not complete. Please try again or use manual controls.");
     } finally {
+      if (refinementErrorRef.current) {
+        setAutomaticCompSearchCompleted(false);
+        setCompSearchImprovementStatus("Search interrupted. Existing listings are preserved. Retry or continue with the available evidence.");
+      }
       if (isAutomatic) setAutomaticMarketPassFinished(true);
       setCompSearchImproving(false);
       // Do not scroll away from the search outcome while the dialog is open.
@@ -6570,18 +6606,24 @@ export function EvaluationWorkspace({
                 <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
                   <div className="flex items-center justify-between gap-2"><div className="text-[10px] font-black uppercase tracking-[0.09em] text-blue-600">Comparison search</div>{!compSearchImproving&&primaryMarket&&<span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-slate-700">{primaryMarket.confidence} confidence</span>}</div>
                   <div className="mt-1 text-base font-black text-slate-950" aria-live="polite">
-                    {compSearchImproving ? "Searching for better matches…" : lastSearch?.status==="failed" ? "Search incomplete" : lastSearch ? "Search results" : "Review market evidence"}
+                    {compSearchImproving ? "Searching for better matches…" : lastSearch?.status==="failed" ? "Search interrupted" : lastSearch ? "Search results" : "Review market evidence"}
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2" aria-live="polite">
-                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Close pricing peers</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.closeCount??compSummary.primaryCompCount??0}</div>{!compSearchImproving&&lastSearch&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.primaryDelta===0?"No new close peers":`${lastSearch.primaryDelta>0?"+":""}${lastSearch.primaryDelta} net change`}</p>}</div>
-                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Pricing listings used</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.count??compSummary.includedCount}</div>{!compSearchImproving&&lastSearch&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} net change</p>}</div>
+                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Close pricing peers</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.closeCount??compSummary.primaryCompCount??0}</div>{!compSearchImproving&&lastSearch&&lastSearch.status!=="failed"&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.primaryDelta===0?"No new close peers":`${lastSearch.primaryDelta>0?"+":""}${lastSearch.primaryDelta} net change`}</p>}</div>
+                    <div className="rounded-xl bg-white p-3"><div className="text-xs font-bold text-slate-500">Pricing listings used</div><div className="mt-1 text-2xl font-black text-slate-950">{primaryMarket?.count??compSummary.includedCount}</div>{!compSearchImproving&&lastSearch&&lastSearch.status!=="failed"&&lastSearch.beforeSelected>0&&<p className="text-xs font-semibold text-blue-700">{lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}{lastSearch.afterSelected-lastSearch.beforeSelected} net change</p>}</div>
                   </div>
-                  {!compSearchImproving&&lastSearch&&<div className="mt-2 text-xs font-semibold text-slate-600">{lastSearch.origin==="automatic"?"Automatic search":lastSearch.origin==="manual"?"Your search":"Previous search"} · {lastSearch.beforeSelected===0?"Initial results":`${lastSearch.newUnique} new candidates · ${lastSearch.newRegions.length} new search areas`}</div>}
-                  {compSearchImproving?<p className="mt-2 text-xs font-medium text-slate-600">{compSearchImprovementStatus||"Checking additional market evidence."}</p>:<details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Search result details</summary>{lastSearch&&lastSearch.beforeSelected>0&&<p className="mt-1">Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)} · Confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>}<p className="mt-1">{compSearchRecommendation.action==="discovered-markets"?`${remainingNationalMarketCount} additional markets available.`:compSearchRecommendation.reason}</p>{allReturnedModelsRejected&&<p>Provider listings were returned but rejected by model matching; this does not establish that no comparable vehicles exist.</p>}</details>}
+                  {!compSearchImproving&&lastSearch&&<div className="mt-2 text-xs font-semibold text-slate-600">{lastSearch.origin==="automatic"?"Automatic search":lastSearch.origin==="manual"?"Your search":"Previous search"} · {lastSearch.status==="failed"?"Existing evidence retained":lastSearch.beforeSelected===0?"Initial results":`${lastSearch.newUnique} new candidates · ${lastSearch.newRegions.length} new search areas`}</div>}
+                  {compSearchImproving?<p className="mt-2 text-xs font-medium text-slate-600">{compSearchImprovementStatus||"Checking additional market evidence."}</p>:<details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Search result details</summary>{lastSearch&&lastSearch.beforeSelected>0&&<p className="mt-1">Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)} · Confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>}<p className="mt-1">{lastSearch?.status==="failed"?"Search coverage was interrupted; retry to check remaining evidence.":compSearchRecommendation.action==="discovered-markets"?`${remainingNationalMarketCount} additional markets available.`:compSearchRecommendation.reason}</p>{allReturnedModelsRejected&&<p>Provider listings were returned but rejected by model matching; this does not establish that no comparable vehicles exist.</p>}</details>}
                   {!compSearchImproving && compSearchImprovementStatus && compSearchImprovementStatus.toLowerCase().includes("failed") ? (
                     <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{compSearchImprovementStatus}</p>
                   ) : null}
-                  {compSearchRecommendation.action === "manual-review" || compSearchRecommendation.action === "complete" || (automaticCompSearchCompleted && !canContinueNationalSearch) ? (
+                  {!compSearchImproving && lastSearch?.status === "failed" ? (
+                    <div className="mt-3 space-y-2">
+                      <p role="alert" className="text-xs font-semibold text-amber-800">Search interrupted. Existing listings are preserved; additional coverage is unconfirmed.</p>
+                      <button type="button" onClick={() => void retryFailedSearch()} disabled={marketCheckLoading || autoDevDiscoveryLoading} className="min-h-12 w-full rounded-xl bg-blue-700 px-3 py-3 text-sm font-black text-white">Retry Search</button>
+                      <button type="button" onClick={() => { setCompMarketEditorOpen(false); void continueToVerdict(); }} className="min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800">Continue with Available Evidence →</button>
+                    </div>
+                  ) : compSearchRecommendation.action === "manual-review" || compSearchRecommendation.action === "complete" || (automaticCompSearchCompleted && !canContinueNationalSearch) ? (
                     <button type="button" onClick={() => { setCompMarketEditorOpen(false); void continueToVerdict(); }}
                       disabled={verdictTransitioning || compSearchImproving}
                       className="mt-4 min-h-12 w-full rounded-xl border border-blue-300 bg-white px-3 py-3 text-sm font-black text-blue-800 hover:bg-blue-100 disabled:opacity-50">
@@ -8023,19 +8065,19 @@ export function EvaluationWorkspace({
                         </div>
                         {primaryMarket && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer text-blue-700">{searchCoverage.searched} search areas checked</summary>{coverageDisclosure}</details>}
                         {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
-                          <summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search incomplete":lastSearch.beforeSelected===0?"Initial market search complete":lastSearch.origin==="automatic"?"Automatic search expanded":lastSearch.origin==="manual"?"Your search updated":"Previous search updated"} · {lastSearch.beforeSelected===0?`${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} close peers`:`${lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}${lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · ${lastSearch.primaryDelta===0?"No new close peers":(lastSearch.primaryDelta>0?"+":"")+lastSearch.primaryDelta+" close peers"}`}</summary>
+                          <summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search interrupted":lastSearch.beforeSelected===0?"Initial market search complete":lastSearch.origin==="automatic"?"Automatic search expanded":lastSearch.origin==="manual"?"Your search updated":"Previous search updated"} · {lastSearch.status==="failed"?"Existing evidence retained":lastSearch.beforeSelected===0?`${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} close peers`:`${lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}${lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · ${lastSearch.primaryDelta===0?"No new close peers":(lastSearch.primaryDelta>0?"+":"")+lastSearch.primaryDelta+" close peers"}`}</summary>
                           <div className="mt-2 space-y-1 text-slate-600">
-                            {lastSearch.origin==="automatic"&&<p>Lot Logic automatically checked additional market evidence. No dealer action was required.</p>}
-                            {lastSearch.beforeSelected===0?<><p>{lastSearch.afterSelected} pricing listings qualified during initial market analysis.</p><p>Retail: {primaryMoney(lastSearch.afterRetail)} · Pricing confidence: {lastSearch.afterConfidence}</p></>:<><p>{lastSearch.newUnique} new candidates · {lastSearch.newRegions.length} new search areas</p><p>Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)}</p><p>Pricing confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>{lastSearch.primaryDelta===0&&<p>More listings do not necessarily provide stronger evidence.</p>}</>}
-                            {lastSearch.error&&<p>{lastSearch.error}</p>}
+                            {lastSearch.origin==="automatic"&&<p>{lastSearch.status==="failed"?"Lot Logic attempted to check additional market evidence automatically.":"Lot Logic automatically checked additional market evidence. No dealer action was required."}</p>}
+                            {lastSearch.status!=="failed"&&(lastSearch.beforeSelected===0?<><p>{lastSearch.afterSelected} pricing listings qualified during initial market analysis.</p><p>Retail: {primaryMoney(lastSearch.afterRetail)} · Pricing confidence: {lastSearch.afterConfidence}</p></>:<><p>{lastSearch.newUnique} new candidates · {lastSearch.newRegions.length} new search areas</p><p>Retail: {primaryMoney(lastSearch.beforeRetail)} → {primaryMoney(lastSearch.afterRetail)}</p><p>Pricing confidence: {lastSearch.beforeConfidence} → {lastSearch.afterConfidence}</p>{lastSearch.primaryDelta===0&&<p>More listings do not necessarily provide stronger evidence.</p>}</>)}
+                            {lastSearch.status==="failed"&&<><p>Additional coverage could not be confirmed. Existing listings are preserved.</p>{lastSearch.error&&<details><summary className="cursor-pointer">Technical details</summary><p>{lastSearch.error}</p></details>}</>}
                           </div>
                         </details>}
                         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-                          {(primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff) ? (
+                          {(lastSearch?.status==="failed" || (primaryMarket ? primaryMarket.closeCount < 4 : hasLimitedMarketEvidence || compSearchHandedOff)) ? (
                             <>
                               <button
                                 type="button"
-                                onClick={() => compSearchHandedOff
+                                onClick={() => lastSearch?.status==="failed" ? void retryFailedSearch() : compSearchHandedOff
                                   ? openCompMarketEditor()
                                   : void improveCompSearch()}
                                 disabled={compSearchImproving || marketCheckLoading || autoDevDiscoveryLoading ||
@@ -8043,7 +8085,7 @@ export function EvaluationWorkspace({
                                     compSearchRecommendation.action !== "manual-review")}
                                 className="flex-1 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-black text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:border disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                               >
-                                {compSearchImproving ? "Running Search…" : compSearchHandedOff ? "Improve Search" : "Run Recommended Search"}
+                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : compSearchHandedOff ? "Improve Search" : "Run Recommended Search"}
                               </button>
                               <span className="text-center text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">or</span>
                             </>
@@ -8386,7 +8428,7 @@ export function EvaluationWorkspace({
                 <article className="flex h-full flex-col rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)]">
                   <h2 className="text-base font-black text-slate-950">Deal Snapshot</h2>
                   <div className="mt-4 grid grid-cols-2 gap-4">
-                    <button type="button" aria-label="View Deal Economics decision details" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Deal Economics" score={primaryReview ? primaryReview.comparison.policyScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.policyScore === null : !hasEvaluationData || needsCompSearch} /></button>
+                    <button type="button" aria-label="View projected Deal Economics details (not valuation confidence)" title="Projected economics based on the current sale estimate and costs; not a confidence score" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Projected Deal Economics" score={primaryReview ? primaryReview.comparison.policyScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.policyScore === null : !hasEvaluationData || needsCompSearch} /></button>
                     <button type="button" aria-label="View Dealer Fit decision details" onClick={() => setWhyLotLogicOpen(true)} className="rounded-xl transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Dealer Fit" score={primaryReview ? primaryFit.score : dealerFitScoreDisplay} tone="blue" isEmpty={!hasEvaluationData} /></button>
                   </div>
                   <button type="button" aria-label="View Current Market Age decision details" onClick={() => setWhyLotLogicOpen(true)} className="mt-4 w-full border-t border-slate-100 pt-4 text-left transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600">

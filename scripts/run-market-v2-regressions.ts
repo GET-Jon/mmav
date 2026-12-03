@@ -143,3 +143,13 @@ assert.equal(run(camryPeers.map(c=>({...c,year:2020})),{...camryBase,year:2020})
 assert.equal(run(camryPeers.map(c=>({...c,model:"Toyota Tacoma"})),{...camryBase,model:"Tacoma"}).closeCount,0);
 assert.equal(run([camryComp("excluded",{dealerDecision:"exclude"})],camryBase).count,0);
 console.log("Camry documented drivetrain recovery, year scope, engine and exclusion safeguards passed.");
+
+// Provider naming can be reconciled only when core configuration is independently aligned.
+const derivativeComp=comp("derivative",{model:"BMW 3 Series",trim:"320i",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"AWD",cylinders:4}});
+const derivativeInput={make:"BMW",model:"320i",drive:"AWD",cylinders:4,trim:"xDrive"};
+assert.equal(run([derivativeComp],derivativeInput).closeCount,1);
+const suffix=run([derivativeComp],{...derivativeInput,trim:"xDrive SA"});
+assert.equal(suffix.closeCount,0);
+assert.ok(suffix.peers[0].notes.some(n=>n.includes('suffix "SA" is unverified')));
+assert.equal(run([{...derivativeComp,trim:"M Sport"}],derivativeInput).closeCount,0);
+assert.equal(run([{...derivativeComp,marketCheckDetails:{fuelType:"Gasoline",drivetrain:"RWD",cylinders:4}}],derivativeInput).count,0);

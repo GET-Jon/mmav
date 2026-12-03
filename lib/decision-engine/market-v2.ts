@@ -5,7 +5,7 @@ import { calculateMileageAdjustment } from "../comps";
 import { canonicalDrivetrain, canonicalFuelType, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
-import { resolveListingTrim, resolvePricingConfiguration } from "./configuration-resolution";
+import { compareDerivativeTrim, resolveListingTrim, resolvePricingConfiguration } from "./configuration-resolution";
 import { observedTrimCohorts } from "./observed-trim-cohorts";
 import type { EngineInput, Evidence } from "./v2";
 
@@ -59,7 +59,9 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const targetDrive=targetConfig.drive, drive=scoped?candidateConfig.drive:canonicalDrivetrain(details?.drivetrain);
     const resolvedNotes=scoped?[...targetConfig.notes,...candidateConfig.notes]:[];
     if(canRecover)resolvedNotes.push("Specific trim recovered from original listing title; structured trim was abbreviated. Engine conflicts remain excluded.");
-    const trimMatch=!!targetTrim&&exactTrim(candidateTrim)===targetTrim;
+    const derivativeComparison=identity==="direct"&&targetDrive===drive&&targetFuel&&fuel===targetFuel&&!!input.cylinders&&candidateCylinders===input.cylinders?compareDerivativeTrim(input.model,targetConfig.trim,candidateTrim,targetDrive):null;
+    if(derivativeComparison)resolvedNotes.push(derivativeComparison.note);
+    const trimMatch=!!targetTrim&&(exactTrim(candidateTrim)===targetTrim||derivativeComparison?.exact===true);
     // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
     // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
     if(scoped&&identity==="near"&&trimMatch&&!engineConflict&&(!input.cylinders||candidateCylinders===input.cylinders)&&targetDrive==="fwd"&&drive==="fwd"&&
@@ -92,10 +94,10 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
     const missingTrim=!targetConfig.trim?.trim()||!candidateTrim?.trim()||/[/]|\bunknown\b/i.test(targetConfig.trim||"")||/\bunknown\b/i.test(candidateTrim||"");
     const missingConfig=(!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim);
-    const close=identity==="direct"&&!missingConfig&&yearGap===0&&exactTrim(candidateTrim)===targetTrim&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
+    const close=identity==="direct"&&!missingConfig&&yearGap===0&&trimMatch&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
       ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]),
-      ...(yearGap!==0?["year_not_exact"]:[]), ...(exactTrim(candidateTrim)!==targetTrim?["trim_not_exact"]:[]),
+      ...(yearGap!==0?["year_not_exact"]:[]), ...(!trimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),
     ]});
