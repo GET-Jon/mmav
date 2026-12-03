@@ -49,7 +49,10 @@ function normalizedConfidence(value: string) {
 
 export function recommendCompSearchAction(
   input: CompSearchOrchestrationInput,
+  displayedEvidence?: { count: number; closeCount: number; confidence: string } | null,
 ): CompSearchRecommendation {
+  // A preview must route based on the same evidence shown to the dealer.
+  if (displayedEvidence) input = { ...input, includedCount: displayedEvidence.count, primaryCompCount: displayedEvidence.closeCount, confidence: displayedEvidence.confidence };
   const confidence = normalizedConfidence(input.confidence);
   const evidenceIsUsable =
     (input.primaryCompCount ?? input.includedCount) >= 4 && confidence !== "low" && confidence !== "weak";

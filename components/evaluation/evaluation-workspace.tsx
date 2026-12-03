@@ -4761,75 +4761,6 @@ export function EvaluationWorkspace({
       !(marketCheckSearchMeta?.searchedZips || []).includes(market.zip),
   ).length;
 
-  const rawCompSearchRecommendation = recommendCompSearchAction({
-    includedCount: compSummary.includedCount,
-    primaryCompCount: compSummary.primaryCompCount || 0,
-    confidence: String(compSummary.confidence || ""),
-    returnedListings: compReturnedListings,
-    usableListings: compUsableListings,
-    modelMismatchCount: compModelMismatchCount,
-    qualityBelowThresholdCount:
-      marketCheckApiUsage?.filterDiagnostics?.rejectionCounts
-        ?.qualityBelowThreshold || 0,
-    generationMismatchCount:
-      marketCheckApiUsage?.filterDiagnostics?.rejectionCounts
-        ?.generationMismatch || 0,
-    regionsSearched: compSearchRegions,
-    unsearchedExpansionMarkets: compExpansionMarketsRemaining,
-    hasTaxonomyFallback: Boolean(compTaxonomyFallback),
-    trimRelaxed: compTrimRelaxed,
-    nationalDiscoveryAttempted: Boolean(
-      autoDevDiscovery || autoDevDiscoveryStatus,
-    ),
-    nationalDiscoveryTotal: Number(autoDevDiscovery?.total || 0),
-    nationalRecommendedMarkets:
-      (autoDevDiscovery?.recommendedMarkets || []).filter(
-        (market) =>
-          !(marketCheckSearchMeta?.searchedZips || []).includes(market.zip),
-      ).length,
-  });
-
-  // Completion of one automatic pass is not proof that all useful search
-  // paths are exhausted. In particular, national discovery may still contain
-  // unsearched markets even after an API-limited or interrupted pass.
-  const remainingNationalMarketCount = (autoDevDiscovery?.recommendedMarkets || [])
-    .filter((market) => !(marketCheckSearchMeta?.searchedZips || []).includes(market.zip))
-    .length;
-  const canContinueNationalSearch =
-    (compSummary.primaryCompCount || 0) < 4 && remainingNationalMarketCount > 0;
-  const compSearchRecommendation = canContinueNationalSearch
-    ? {
-        action: "discovered-markets" as const,
-        title: `Check ${remainingNationalMarketCount} remaining national market${remainingNationalMarketCount === 1 ? "" : "s"}`,
-        reason: "National inventory discovery identified markets that have not yet been checked against strict vehicle-match rules.",
-      }
-    : automaticCompSearchCompleted && (compSummary.primaryCompCount || 0) < 4
-      ? {
-          action: "manual-review" as const,
-          title: "Automatic market checks finished",
-          reason: "No unsearched national discovery markets remain. Review the search evidence below, then consider other markets or supporting vehicles without changing strict direct-comp rules.",
-        }
-      : rawCompSearchRecommendation;
-
-  const recommendedCompSearchExhausted = automaticCompSearchCompleted &&
-    compSearchRecommendation.action === "manual-review";
-
-  const compNextStep = {
-    path:
-      compSearchRecommendation.action === "broaden-vehicle" ||
-      compSearchRecommendation.action === "manual-review"
-        ? ("vehicle-match" as const)
-        : compSearchRecommendation.action === "expand-geography"
-          ? ("geography" as const)
-          : compSearchRecommendation.action === "national-discovery"
-            ? ("national-discovery" as const)
-            : compSearchRecommendation.action === "discovered-markets"
-              ? ("discovered-markets" as const)
-              : ("none" as const),
-    title: compSearchRecommendation.title,
-    reason: compSearchRecommendation.reason,
-  };
-
   const normalizedCompConfidence = String(
     compSummary.confidence || "",
   ).toLowerCase();
@@ -4887,12 +4818,20 @@ export function EvaluationWorkspace({
       autoDevDiscoveryLoading ||
       (coverageBudget === 0 && automaticCompSearchCompleted &&
         !canContinueNationalSearch &&
-        compSearchRecommendation.action !== "manual-review") ||
-      (coverageBudget === 0 && compSearchRecommendation.action === "complete")
+        compSearchRecommendation.action !== "manual-review")
     ) {
       return;
     }
 
+    if (coverageBudget === 0 && compSearchRecommendation.action === "complete") {
+      if (!isAutomatic) openCompMarketEditor();
+      return;
+    }
+    if (coverageBudget === 0 && compSearchRecommendation.action === "manual-review") {
+      if (!isAutomatic) openCompVehicleMatchEditor();
+      return;
+    }
+    if (!isAutomatic) openCompMarketEditor();
     failedSearchRetryRef.current = null;
     beginRefinement("search", isAutomatic ? "automatic" : "manual");
     setCompSearchHandedOff(true);
@@ -4914,14 +4853,6 @@ export function EvaluationWorkspace({
         setCompSearchImprovementStatus(outcome ? "Regional cross-check finished. Review the combined market evidence." : "Regional cross-check could not complete. Review available evidence and search coverage.");
         return;
       }
-      if (compSearchRecommendation.action === "manual-review") {
-        setCompSearchImprovementStatus(
-          "Automatic search finished. Review related vehicles or manually select any comp you believe belongs.",
-        );
-        openCompVehicleMatchEditor();
-        return;
-      }
-
       let latestIncludedCount = compSummary.includedCount;
       let latestPrimaryCount = primaryMarket?.closeCount ?? compSummary.primaryCompCount ?? 0;
       const countClosePeers = (candidates: MarketComp[]) => primaryMarket ? estimateMarket({...engineReviewMarket,comps:candidates}).closeCount : calculateCompSummary({
@@ -5035,7 +4966,7 @@ export function EvaluationWorkspace({
         }
       }
 
-      if (latestRegionCount < 3 && latestIncludedCount === 0 && additionalMarketCheckCalls < additionalMarketCheckBudget) {
+      if ((compSearchRecommendation.action === "expand-geography" || (latestRegionCount < 3 && latestIncludedCount === 0)) && compExpansionMarketsRemaining > 0 && additionalMarketCheckCalls < additionalMarketCheckBudget) {
         setCompSearchImprovementStatus(
           "Checking the next best nearby markets before going national…",
         );
@@ -5357,6 +5288,75 @@ export function EvaluationWorkspace({
   const primaryMarket = primaryReview?.marketV2;
   if(primaryMarket)latestRefinementSnapshotRef.current={...refinementSnapshot,selected:primaryMarket.count,primaryIds:primaryMarket.peers.filter(p=>p.close).map(p=>p.id),primaryCount:primaryMarket.closeCount,retail:primaryMarket.retail,confidence:primaryMarket.confidence==="None"?"Low":primaryMarket.confidence,regions:marketCheckSearchMeta?.searchedZips??[]};
   const lastSearch=refinementEvents.find(e=>e.action==="search");
+  const rawCompSearchRecommendation = recommendCompSearchAction({
+    includedCount: compSummary.includedCount,
+    primaryCompCount: compSummary.primaryCompCount || 0,
+    confidence: String(compSummary.confidence || ""),
+    returnedListings: compReturnedListings,
+    usableListings: compUsableListings,
+    modelMismatchCount: compModelMismatchCount,
+    qualityBelowThresholdCount:
+      marketCheckApiUsage?.filterDiagnostics?.rejectionCounts
+        ?.qualityBelowThreshold || 0,
+    generationMismatchCount:
+      marketCheckApiUsage?.filterDiagnostics?.rejectionCounts
+        ?.generationMismatch || 0,
+    regionsSearched: compSearchRegions,
+    unsearchedExpansionMarkets: compExpansionMarketsRemaining,
+    hasTaxonomyFallback: Boolean(compTaxonomyFallback),
+    trimRelaxed: compTrimRelaxed,
+    nationalDiscoveryAttempted: Boolean(
+      autoDevDiscovery || autoDevDiscoveryStatus,
+    ),
+    nationalDiscoveryTotal: Number(autoDevDiscovery?.total || 0),
+    nationalRecommendedMarkets:
+      (autoDevDiscovery?.recommendedMarkets || []).filter(
+        (market) =>
+          !(marketCheckSearchMeta?.searchedZips || []).includes(market.zip),
+      ).length,
+  }, primaryMarket);
+
+  // Completion of one automatic pass is not proof that all useful search
+  // paths are exhausted. In particular, national discovery may still contain
+  // unsearched markets even after an API-limited or interrupted pass.
+  const remainingNationalMarketCount = (autoDevDiscovery?.recommendedMarkets || [])
+    .filter((market) => !(marketCheckSearchMeta?.searchedZips || []).includes(market.zip))
+    .length;
+  const canContinueNationalSearch =
+    (primaryMarket?.closeCount ?? (compSummary.primaryCompCount || 0)) < 4 && remainingNationalMarketCount > 0;
+  const compSearchRecommendation = canContinueNationalSearch
+    ? {
+        action: "discovered-markets" as const,
+        title: `Check ${remainingNationalMarketCount} remaining national market${remainingNationalMarketCount === 1 ? "" : "s"}`,
+        reason: "National inventory discovery identified markets that have not yet been checked against strict vehicle-match rules.",
+      }
+    : automaticCompSearchCompleted && (primaryMarket?.closeCount ?? (compSummary.primaryCompCount || 0)) < 4
+      ? {
+          action: "manual-review" as const,
+          title: "Automatic market checks finished",
+          reason: "No unsearched national discovery markets remain. Review the search evidence below, then consider other markets or supporting vehicles without changing strict direct-comp rules.",
+        }
+      : rawCompSearchRecommendation;
+
+  const recommendedCompSearchExhausted = automaticCompSearchCompleted &&
+    compSearchRecommendation.action === "manual-review";
+
+  const compNextStep = {
+    path:
+      compSearchRecommendation.action === "broaden-vehicle" ||
+      compSearchRecommendation.action === "manual-review"
+        ? ("vehicle-match" as const)
+        : compSearchRecommendation.action === "expand-geography"
+          ? ("geography" as const)
+          : compSearchRecommendation.action === "national-discovery"
+            ? ("national-discovery" as const)
+            : compSearchRecommendation.action === "discovered-markets"
+              ? ("discovered-markets" as const)
+              : ("none" as const),
+    title: compSearchRecommendation.title,
+    reason: compSearchRecommendation.reason,
+  };
+
   const primaryDecision = primaryReview?.snapshot.decision;
   const primaryFit=primaryReview?.dealerFit??dealerFitResult;
   const rangeMoney=(n:number|null|undefined)=>n==null?"—":money(Math.round(n/100)*100);
@@ -7959,16 +7959,16 @@ export function EvaluationWorkspace({
                         : (primaryMarket ? primaryMarket.count : compSummary.includedCount) > 0
                           ? (primaryMarket ? primaryMarket.closeCount : compSummary.primaryCompCount || 0) >= 4
                             ? "Market pricing supported by close comparisons"
-                            : "Market analysis complete"
+                            : "Preliminary market analysis"
                           : "Market evidence"}
                   </h2>
                 </div>
                 {conditionStepConfirmed && hasEvaluationData && activeStage !== "vehicle" ? (
                   <div className="relative flex shrink-0 items-center gap-1.5">
                     <span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${
-                    needsCompSearch ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"
+                    needsCompSearch || (primaryMarket && primaryMarket.confidence==="Low") ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"
                   }`}>
-                    {needsCompSearch ? "Needs attention" : "Ready ✓"}
+                    {needsCompSearch ? "Needs attention" : primaryMarket?.confidence==="Low"?"Preliminary":"Ready ✓"}
                     </span>
                     {needsCompSearch ? (
                       <span className="group relative inline-flex">
@@ -8051,19 +8051,21 @@ export function EvaluationWorkspace({
                       </div>
                       {activeStage === "market" ? (
                         <>
-                        <div className="mt-3 text-xs leading-5 text-slate-600">
-                          {primaryMarket ? `${primaryEvidenceText}. ${primaryMarketAdvice}` : compSummary.pricingMode === "primary"
-                            ? `${compSummary.primaryCompCount} close pricing peers support the estimate. Asking prices are not completed sales.`
-                            : `${compSummary.includedCount} relevant comparisons found, but only ${compSummary.primaryCompCount || 0} qualify as close pricing peers. Verify retail pricing before purchasing.`}
-                          <details className="mt-1">
-                            <summary className="w-fit cursor-pointer text-[11px] font-semibold text-blue-700 hover:text-blue-900">Pricing evidence details</summary>
-                            <div className="mt-1 space-y-1 text-[11px] text-slate-600">
-                              <p>{primaryMarket ? primaryMarket.reasons.join(" ") : fallbackEvidenceDisclosure || `${compSummary.primaryCompCount || 0} close pricing peers and ${compSummary.includedCount} selected comparisons.`}</p>
-                              {!primaryMarket && (compSummary.confidenceReasons || []).length > 0 ? <ul className="list-disc pl-4">{(compSummary.confidenceReasons || []).map((reason, index) => <li key={index}>{reason}</li>)}</ul> : null}
-                            </div>
-                          </details>
+                        <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Market evidence at a glance">
+                          {[{label:"Close peers",value:primaryMarket?.closeCount??compSummary.primaryCompCount??0,tone:(primaryMarket?.closeCount??compSummary.primaryCompCount??0)===0?"text-amber-700":"text-blue-700"},{label:"Pricing listings",value:primaryMarket?.count??compSummary.includedCount,tone:"text-slate-900"},{label:"Areas checked",value:searchCoverage.searched,tone:"text-slate-900"}].map(metric=><div key={metric.label} className="rounded-lg border border-slate-200 bg-white px-3 py-2"><div className={`text-xl font-black ${metric.tone}`}>{metric.value}</div><div className="text-[10px] font-semibold text-slate-500">{metric.label}</div></div>)}
                         </div>
-                        {primaryMarket && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer text-blue-700">{searchCoverage.searched} search areas checked</summary>{coverageDisclosure}</details>}
+                        <div className={`mt-3 flex items-start gap-2 rounded-lg p-3 text-xs ${(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"bg-amber-50 text-amber-900":"bg-blue-50 text-blue-900"}`}>
+                          <span aria-hidden="true" className="text-sm font-black">{(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"⚠":"ⓘ"}</span>
+                          <div><p className="font-black">{!vehicleTrim?"Confirm trim before relying on pricing":(primaryMarket?.closeCount??compSummary.primaryCompCount??0)<4?"Preliminary pricing — limited close matches":"Review pricing evidence"}</p><p className="mt-1">{!vehicleTrim?"Trim is missing. Confirm it before treating related listings as close peers.":primaryMarket?primaryMarketAdvice:"Asking prices are not completed sales."}</p>{!vehicleTrim&&<button type="button" onClick={()=>setActiveStage("vehicle")} className="mt-2 font-bold text-blue-700 underline">Confirm vehicle details →</button>}</div>
+                        </div>
+                        <details className="mt-2 text-xs text-slate-600">
+                          <summary className="cursor-pointer font-semibold text-blue-700">Evidence &amp; methodology ⓘ</summary>
+                          <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                            <p className="font-semibold">Coverage: {coverageDisclosure||`${compSearchRegions} market(s) checked.`}</p>
+                            <div className="grid gap-2 sm:grid-cols-2"><div className="rounded-md bg-slate-50 p-2"><strong>Pricing</strong><p>Adjusted asking prices, not completed sales.</p></div><div className="rounded-md bg-slate-50 p-2"><strong>Confidence</strong><p>Depends on close matches, consistency and evidence quality.</p></div></div>
+                            <details><summary className="cursor-pointer font-semibold text-blue-700">Full technical methodology</summary><ul className="mt-2 space-y-2 list-disc pl-4">{(primaryMarket?primaryMarket.reasons:[...(fallbackEvidenceDisclosure?[fallbackEvidenceDisclosure]:[]),...(compSummary.confidenceReasons||[])]).map((reason,index)=><li key={index}>{reason}</li>)}</ul></details>
+                          </div>
+                        </details>
                         {primaryMarket && lastSearch && <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
                           <summary className="cursor-pointer font-bold">{lastSearch.status==="failed"?"Search interrupted":lastSearch.beforeSelected===0?"Initial market search complete":lastSearch.origin==="automatic"?"Automatic search expanded":lastSearch.origin==="manual"?"Your search updated":"Previous search updated"} · {lastSearch.status==="failed"?"Existing evidence retained":lastSearch.beforeSelected===0?`${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} close peers`:`${lastSearch.afterSelected-lastSearch.beforeSelected>=0?"+":""}${lastSearch.afterSelected-lastSearch.beforeSelected} pricing listings · ${lastSearch.primaryDelta===0?"No new close peers":(lastSearch.primaryDelta>0?"+":"")+lastSearch.primaryDelta+" close peers"}`}</summary>
                           <div className="mt-2 space-y-1 text-slate-600">
@@ -8085,7 +8087,7 @@ export function EvaluationWorkspace({
                                     compSearchRecommendation.action !== "manual-review")}
                                 className="flex-1 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-black text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:border disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                               >
-                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : compSearchHandedOff ? "Improve Search" : "Run Recommended Search"}
+                                {compSearchImproving ? "Running Search…" : lastSearch?.status==="failed" ? "Retry Search" : compSearchHandedOff ? "Improve Search" : compSearchRecommendation.action==="complete"?"Review Comparisons":compSearchRecommendation.action==="manual-review"?"Review Search Settings":compSearchRecommendation.action==="expand-geography"?"Search Nearby Markets":compSearchRecommendation.action==="national-discovery"?"Search Nationwide":compSearchRecommendation.action==="discovered-markets"?"Verify National Markets":"Improve Vehicle Match"}
                               </button>
                               <span className="text-center text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">or</span>
                             </>

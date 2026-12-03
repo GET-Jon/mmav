@@ -17,5 +17,8 @@ export function assertCompSearchIntelligenceRegressionCases() {
     const actual = recommendCompSearchAction(input).action;
     if (actual !== expected) throw new Error(`${name}: expected ${expected}, got ${actual}`);
   }
-  return {passed:cases.length};
+  const legacy = {...base, includedCount:8, primaryCompCount:4, confidence:"Medium", regionsSearched:1};
+  if (recommendCompSearchAction(legacy).action!=="complete") throw new Error("Legacy evidence should complete");
+  if (recommendCompSearchAction(legacy,{count:4,closeCount:0,confidence:"Low"}).action!=="expand-geography") throw new Error("Displayed 2.0 evidence must override legacy completion");
+  return {passed:cases.length+2};
 }
