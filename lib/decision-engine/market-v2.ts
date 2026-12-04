@@ -68,9 +68,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     if(recoverFromGeneric)resolvedNotes.push(verifiedTrim?"Specific configuration recovered from VIN verification.":"Specific configuration reported in listing title; not independently verified.");
     if(canRecover)resolvedNotes.push("Specific trim recovered from original listing title; structured trim was abbreviated. Engine conflicts remain excluded.");
     const derivativeComparison=identity==="direct"&&targetDrive===drive&&targetFuel&&fuel===targetFuel&&!!input.cylinders&&candidateCylinders===input.cylinders?compareDerivativeTrim(input.model,targetConfig.trim,candidateTrim,targetDrive):null;
-    if(derivativeComparison)resolvedNotes.push(derivativeComparison.note);
     const trimMatch=!!targetTrim&&(exactTrim(corePowertrainTrim(candidateTrim,fuel,input.make))===targetTrim||derivativeComparison?.exact===true);
-    if(input.confirmedConfiguration?.trim&&identity==="direct"&&!trimMatch){identity="near";resolvedNotes.push("Dealer-confirmed subject trim differs from or is missing on this listing; retained as directional evidence only.");}
     // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
     // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
     if(scoped&&identity==="near"&&trimMatch&&!engineConflict&&(!input.cylinders||candidateCylinders===input.cylinders)&&targetDrive==="fwd"&&drive==="fwd"&&
@@ -85,6 +83,12 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       (identity==="direct"||(identity==="near"&&c.equivalenceReasons?.some(r=>/^variant differs or is incomplete:/i.test(r))&&c.equivalenceReasons.every(r=>/^variant differs or is incomplete:|^independently sourced Auto.dev retail listing$/i.test(r)))));
     if(derivativeExact){identity="direct";resolvedNotes.push("Named body derivative and engine badge resolved across reported fields.");}
     const effectiveTrimMatch=trimMatch||derivativeExact;
+    // Reconcile the derivative before applying dealer-confirmed trim mismatch.
+    // A provider's abbreviated trim must not undo a direct verified identity.
+    if(derivativeComparison&&!derivativeExact)resolvedNotes.push(derivativeComparison.note);
+    if(input.confirmedConfiguration?.trim&&identity==="direct"&&!effectiveTrimMatch){
+      identity="near";resolvedNotes.push("Dealer-confirmed subject trim differs from or is missing on this listing; retained as directional evidence only.");
+    }
     const sameConfiguration=effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&!engineConflict&&!!targetFuel&&fuel===targetFuel&&(driveRelation==="exact"||driveRelation==="compatible")&&identity==="direct";
     const driveConflict=driveRelation==="conflict";
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.

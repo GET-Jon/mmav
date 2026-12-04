@@ -248,3 +248,16 @@ assert.ok(gtMarket.peers.filter(p=>p.id!=="gt").reduce((s,p)=>s+p.weight,0)<=gtM
 assert.equal(run([{...gtComp,mileage:65000}],bmwInput).closeCount,1);
 assert.equal(run([{...gtComp,mileage:65000,marketCheckDetails:{...gtComp.marketCheckDetails,cylinders:4}}],bmwInput).closeCount,0);
 console.log("Named derivative cross-field identity and sparse cohort safeguards passed.");
+
+// Captured benchmark #15: direct identity already verified before pricing;
+// dealer-confirmed trim must be evaluated after derivative reconciliation.
+const confirmedGtInput={...bmwInput,mileage:85000,confirmedConfiguration:{trim:"xDrive GT"}};
+const directGt={...gtComp,equivalenceTier:"direct" as const,equivalenceReasons:["Named derivative and engine badge aligned across reported fields"]};
+const confirmedGt=run([directGt,...weakBmw],confirmedGtInput);
+assert.equal(confirmedGt.peers.find(p=>p.id==="gt")?.sameConfiguration,true);
+assert.equal(confirmedGt.peers.find(p=>p.id==="gt")?.resolvedTrim,"335i xDrive GT");
+assert.ok(!confirmedGt.peers.find(p=>p.id==="gt")?.notes.some(n=>n.includes("suffix")||n.includes("Dealer-confirmed subject trim differs")));
+assert.equal(confirmedGt.closeCount,0,"Mileage gap still prevents close qualification");
+assert.equal(run([{...directGt,mileage:85000}],confirmedGtInput).closeCount,1);
+assert.equal(run([{...directGt,mileage:85000,trim:"328i"}],confirmedGtInput).closeCount,0);
+console.log("Confirmed subject and pre-qualified named derivative reconciliation passed.");
