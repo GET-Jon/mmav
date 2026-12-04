@@ -3428,6 +3428,7 @@ export function EvaluationWorkspace({
             vehicleIdentityProfile?.drivetrain ||
             decodedVehicle?.driveType ||
             "",
+          cylinders: Number(decodedVehicle?.engineCylinders || confirmedConfiguration?.cylinders || 0) || null,
           bodyClass:
             vehicleIdentityProfile?.bodyClass ||
             vehicleBodyClass,

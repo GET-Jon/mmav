@@ -18,6 +18,7 @@ export type AutoDevCompListing = {
   drivetrain?: string | null;
   fuelType?: string | null;
   bodyType?: string | null;
+  cylinders?: number | null;
   price?: number | null;
   miles?: number | null;
   dealer?: string | null;
@@ -101,6 +102,7 @@ export function buildAutoDevCompCandidates(
       model: listing.model || "",
       trim: listing.trim || "",
       bodyType: listing.bodyType || "",
+      cylinders: listing.cylinders,
       drivetrain: listing.drivetrain || "",
       fuelType: resolveSemanticFuelType({
         make: listing.make || "",
@@ -171,6 +173,7 @@ export function buildAutoDevCompCandidates(
         listingUrl: url || null,
         dealerName: listing.dealer || null,
         bodyType: listing.bodyType || null,
+        cylinders: listing.cylinders || null,
         drivetrain: listing.drivetrain || null,
         fuelType: candidate.fuelType || null,
         city: listing.city || null,

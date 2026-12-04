@@ -1,3 +1,4 @@
+import { identityReasons } from "../marketcheck/identity-evidence";
 import { derivativeRelation } from "../marketcheck/model-derivative";
 /** Shadow-only asking-price estimator. Weights/uncertainty are policy assumptions, not calibrated probabilities. */
 import { compareConfirmedPickupConfiguration, type ConfirmedConfiguration } from "./confirmed-configuration";
@@ -72,7 +73,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     // Upgrade only an existing near peer whose sole recorded objection was 2WD/FWD specificity.
     // Never set aside exclusions, unknown reasons, material differences or supporting/reject identity.
     if(scoped&&identity==="near"&&trimMatch&&!engineConflict&&(!input.cylinders||candidateCylinders===input.cylinders)&&targetDrive==="fwd"&&drive==="fwd"&&
-      c.equivalenceReasons?.length===1&&/^drivetrain specificity incomplete: (2wd vs fwd|fwd vs 2wd)$/i.test(c.equivalenceReasons[0])&&
+      identityReasons(c.equivalenceReasons).length===1&&/^drivetrain specificity incomplete: (2wd vs fwd|fwd vs 2wd)$/i.test(identityReasons(c.equivalenceReasons)[0])&&
       (canonicalDrivetrain(input.drive)==="2wd"||canonicalDrivetrain(details?.drivetrain)==="2wd")){
       identity="direct";
       resolvedNotes.push("Near identity upgraded: the only reported difference was resolved by documented drivetrain configuration.");
@@ -116,10 +117,11 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const price=c.askingPrice+m.appliedAdjustment;
     if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
     const missingTrim=genericProviderTrim(targetConfig.trim)||genericProviderTrim(candidateTrim)||!!(recoverFromGeneric&&!verifiedTrim)||/[/]|\bunknown\b/i.test(targetConfig.trim||"")||/\bunknown\b/i.test(candidateTrim||"");
-    const missingConfig=(!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
+    const missingEngine=!!input.cylinders&&!candidateCylinders&&targetFuel==="gasoline";
+    const missingConfig=(missingEngine||!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
     const close=identity==="direct"&&!missingConfig&&yearGap===0&&effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
-      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
+      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(missingEngine?["engine_cylinders_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
       ...(yearGap!==0?["year_not_exact"]:[]), ...(!effectiveTrimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),

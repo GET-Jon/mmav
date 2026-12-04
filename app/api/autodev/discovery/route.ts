@@ -1,3 +1,7 @@
+import { resolvePricingConfiguration } from "@/lib/decision-engine/configuration-resolution";
+import { identityReasons } from "@/lib/marketcheck/identity-evidence";
+import { verifyMissingEngineEvidence } from "@/lib/marketcheck/identity-evidence";
+import { decodeCandidateVinIdentity } from "@/lib/marketcheck/candidate-vin-identity";
 import { derivativeRelation } from "@/lib/marketcheck/model-derivative";
 import { NextResponse } from "next/server";
 import { recordApiUsageEvent } from "@/lib/observability/api-usage";
@@ -16,7 +20,7 @@ import { buildDiscoveryModels, buildTargetedDiscoveryQueries } from "@/lib/autod
 
 export const dynamic = "force-dynamic";
 
-type AutoDevListing = { vin: string | null; year: number | null; make: string | null; model: string | null; trim: string | null; drivetrain: string | null; fuelType: string | null; bodyType: string | null; price: number | null; miles: number | null; dealer: string | null; city: string | null; state: string | null; zip: string | null; url: string | null; longitude: number | null; latitude: number | null; equivalenceTier?: VehicleEquivalenceTier; };
+type AutoDevListing = { vin: string | null; year: number | null; make: string | null; model: string | null; trim: string | null; drivetrain: string | null; fuelType: string | null; bodyType: string | null; cylinders: number | null; price: number | null; miles: number | null; dealer: string | null; city: string | null; state: string | null; zip: string | null; url: string | null; longitude: number | null; latitude: number | null; equivalenceTier?: VehicleEquivalenceTier; };
 type DiscoveryAttempt = { label: string; make: string; model: string; yearMin: number; yearMax: number; targeted?: boolean; queryTrim?: string };
 
 function toNumber(value: unknown): number | null { if (value === null || value === undefined || String(value).trim() === "") return null; const parsed = Number(value); return Number.isFinite(parsed) ? parsed : null; }
@@ -139,6 +143,7 @@ function mapListings(payload: any): AutoDevListing[] {
       drivetrain: String(vehicle.drivetrain || row?.drivetrain || "").trim() || null,
       fuelType: String(vehicle.fuelType || vehicle.fuel || vehicle.powertrain || row?.fuel || "").trim() || null,
       bodyType: String(vehicle.bodyType || vehicle.bodyStyle || row?.bodyStyle || "").trim() || null,
+      cylinders: toNumber(vehicle.engineCylinders ?? vehicle.cylinders ?? row?.cylinders) || null,
       price: toNumber(retail.price ?? row?.price),
       miles: toNumber(retail.miles ?? retail.mileage ?? vehicle.miles ?? vehicle.mileage ?? row?.miles ?? row?.mileage),
       dealer: String(retail.dealer || row?.dealer || "").trim() || null,
@@ -168,6 +173,7 @@ export async function POST(request: Request) {
       trim,
       fuelType: body.fuelType || "",
     }),
+    cylinders: toNumber(body.cylinders) || null,
     bodyType: String(body.bodyClass || body.bodyStyle || "").trim(),
   };
   const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
@@ -218,13 +224,19 @@ export async function POST(request: Request) {
   })));
   const targetPower=resolvePowertrain(target);
   const targetGrade=corePowertrainTrim(trim,targetPower.fuel,make);
+  // Retrieval stopping counts plausible candidates, not verified pricing peers.
+  // Resolve documented drivetrain aliases before spending on more pages.
+  const targetResolved=resolvePricingConfiguration({make,model,year,drive:target.drivetrain,trim});
   const closeCount=(rows:AutoDevListing[])=>buildAutoDevCompCandidates(rows,target,targetMileage).comps.filter(c=>{
     // Candidate make was independently checked by the equivalence gate.
     const power=resolvePowertrain({make,model:c.model,trim:c.trim,fuelType:c.marketCheckDetails?.fuelType});
-    return c.autoIncludeEligible&&c.equivalenceTier==="direct"&&!!targetGrade&&
+    const resolved=resolvePricingConfiguration({make,model:c.model,year:c.year,drive:c.marketCheckDetails?.drivetrain,trim:c.trim});
+    const documentedAlias=!!targetResolved.fact&&targetResolved.fact===resolved.fact&&identityReasons(c.equivalenceReasons).length===1&&/^drivetrain specificity incomplete: (2wd vs fwd|fwd vs 2wd)$/i.test(identityReasons(c.equivalenceReasons)[0]);
+    return c.autoIncludeEligible&&(c.equivalenceTier==="direct"||documentedAlias)&&!!targetGrade&&
       !!targetPower.fuel&&!targetPower.unverified&&!power.unverified&&power.fuel===targetPower.fuel&&
       (corePowertrainTrim(c.trim,power.fuel,make)===targetGrade||derivativeRelation(target,{make,model:c.model,trim:c.trim,heading:c.marketCheckDetails?.heading})?.exact===true)&&
-      ["exact","compatible"].includes(compareDrivetrain(target.drivetrain,c.marketCheckDetails?.drivetrain))&&
+      ["exact","compatible"].includes(compareDrivetrain(targetResolved.drive,resolved.drive))&&
+      (!target.cylinders||!c.marketCheckDetails?.cylinders||target.cylinders===c.marketCheckDetails.cylinders)&&
       c.year===year&&Math.abs(c.mileage-targetMileage)<=20000;
   }).length;
   for (const [attemptIndex, attempt] of attempts.entries()) {
@@ -331,7 +343,7 @@ export async function POST(request: Request) {
       candidate: {
         year: Number(listing.year || 0),
         make: listing.make || make, model: listing.model || attempt.model,
-        trim: listing.trim || "", drivetrain: listing.drivetrain || "",
+        trim: listing.trim || "", drivetrain: listing.drivetrain || "", cylinders: listing.cylinders,
         fuelType: resolveSemanticFuelType({
           make: listing.make || make, model: listing.model || attempt.model,
           trim: listing.trim || "", fuelType: listing.fuelType || "",
@@ -379,10 +391,13 @@ export async function POST(request: Request) {
     return acc;
   }, {});
   const candidateEvidence = latestCombinedEvidence ?? buildAutoDevCompCandidates(listings, target, targetMileage);
+  const verification = await verifyMissingEngineEvidence(candidateEvidence.comps,target,targetMileage,decodeCandidateVinIdentity);
+  candidateEvidence.comps = verification.comps;
   const total = Math.max(exactTotal, listings.length);
   const metadata = {
     callsMade, attemptResults: attemptsResult,
     screening: candidateEvidence.diagnostics,
+    identityVerification: {attempted:verification.attempted,verified:verification.verified},
     returned: listings.length, exactModelTotal: exactTotal, total,
     sampleFieldCoverage: {
       priced: listings.filter(x => x.price !== null && x.price !== undefined && x.price > 0).length,
@@ -411,7 +426,7 @@ export async function POST(request: Request) {
   return NextResponse.json({
     source: "auto.dev", role: "discovery-and-qualified-candidates",
     candidateComps: candidateEvidence.comps,
-    candidateDiagnostics: candidateEvidence.diagnostics,
+    candidateDiagnostics: {...candidateEvidence.diagnostics,identityVerification:{attempted:verification.attempted,verified:verification.verified}},
     query: {
       year, make, model, trim: trim || null, yearMin, yearMax,
       generation: generation?.generation || null, sampleLimit: 20,

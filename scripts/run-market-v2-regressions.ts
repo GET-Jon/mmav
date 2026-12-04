@@ -261,3 +261,12 @@ assert.equal(confirmedGt.closeCount,0,"Mileage gap still prevents close qualific
 assert.equal(run([{...directGt,mileage:85000}],confirmedGtInput).closeCount,1);
 assert.equal(run([{...directGt,mileage:85000,trim:"328i"}],confirmedGtInput).closeCount,0);
 console.log("Confirmed subject and pre-qualified named derivative reconciliation passed.");
+
+// Provider provenance is not an identity conflict; unknown engine remains provisional.
+const sourceReason="independently sourced Auto.dev retail listing";
+const driveReason="drivetrain specificity incomplete: 2wd vs fwd";
+const providerCamry=camryComp("provider",{source:"Auto.dev",equivalenceReasons:[driveReason,sourceReason]});
+assert.equal(run([providerCamry],camryBase).closeCount,1);
+assert.equal(run([{...providerCamry,marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"}}],camryBase).closeCount,0);
+assert.equal(run([{...providerCamry,equivalenceReasons:[driveReason,sourceReason,"transmission differs"]}],camryBase).count,0);
+assert.equal(run([{...providerCamry,equivalenceTier:"direct",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"}}],camryBase).closeCount,0);
