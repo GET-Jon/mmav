@@ -61,7 +61,7 @@ import type {
   ConditionAnalysisIssue,
 } from "@/lib/ai/condition-analysis-types";
 
-import { evaluationDraftStorageKeyForUser } from "@/lib/evaluation-draft";
+import { evaluationDraftStorageKeyForUser, verdictEvidenceScope, shouldRecoverVerdictEvidence } from "@/lib/evaluation-draft";
 
 const initialTargetMileage = 0;
 
@@ -1101,7 +1101,10 @@ export function EvaluationWorkspace({
   const vehicleIdentityProfilePromiseRef =
     useRef<Promise<VehicleIdentityProfile> | null>(null);
   const [draftReady, setDraftReady] = useState(false);
+  const lastDraftWriteRef = useRef<string | null>(null);
+  const [draftPersistenceWarning, setDraftPersistenceWarning] = useState("");
   const [vinDecodeLoading, setVinDecodeLoading] = useState(false);
+  const vinDecodeRequestRef = useRef(0);
   const [vinDecodeError, setVinDecodeError] = useState("");
   const mileageInputRef = useRef<HTMLInputElement | null>(null);
   const compSectionRef = useRef<HTMLElement | null>(null);
@@ -1114,6 +1117,8 @@ export function EvaluationWorkspace({
   const [vehicleInfoOpen, setVehicleInfoOpen] = useState(false);
   const [activeStage, setActiveStage] =
     useState<EvaluationStage>(() => deriveEvaluationStage(initialSavedPayload));
+  const liveStageRef = useRef(activeStage);
+  liveStageRef.current = activeStage;
   const [vehicleStepConfirmed, setVehicleStepConfirmed] = useState(() => {
     const stage = deriveEvaluationStage(initialSavedPayload);
     return stage !== "vehicle";
@@ -1402,6 +1407,7 @@ export function EvaluationWorkspace({
           ? window.localStorage.getItem(draftStorageKey)
           : null;
 
+      lastDraftWriteRef.current = rawDraft;
       if (!rawDraft) {
         setEvaluationUsageId(createEvaluationUsageId());
         setDraftReady(true);
@@ -1566,15 +1572,61 @@ export function EvaluationWorkspace({
     }
   }, []);
 
+  // Retain the last complete market snapshot while reviewing the same VIN.
+  // Cost-only edits may never erase evidence; explicit vehicle resets invalidate
+  // this checkpoint before changing any state.
+  const verdictEvidenceCheckpoint = useRef<{
+    scope: string;
+    comps: MarketComp[];
+    decodedVehicle: VinDecodeResult | null;
+    vehicleIdentityProfile: VehicleIdentityProfile | null;
+    marketCheckSearchMeta: typeof marketCheckSearchMeta;
+    marketCheckApiUsage: typeof marketCheckApiUsage;
+    marketCheckStatus: string;
+    completedConfigurationSearchScope: string | null;
+    configurationSearchOutcome: typeof configurationSearchOutcome;
+    vehicleThumbnailUrl: string;
+  } | null>(null);
+
   useEffect(() => {
-    if (!draftReady || initialSavedEvaluationId) {
+    if (!draftReady) return;
+    const scope = verdictEvidenceScope({ evaluationUsageId, vin, decodedVehicle, targetMileage });
+    const searching = evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading;
+    const checkpoint = verdictEvidenceCheckpoint.current;
+    if (activeStage !== "verdict" || !scope || (checkpoint && checkpoint.scope !== scope)) {
+      verdictEvidenceCheckpoint.current = null;
+    }
+    if (activeStage === "verdict" && scope && comps.length && !searching) {
+      verdictEvidenceCheckpoint.current = { scope, comps, decodedVehicle, vehicleIdentityProfile,
+        marketCheckSearchMeta, marketCheckApiUsage, marketCheckStatus, completedConfigurationSearchScope,
+        configurationSearchOutcome, vehicleThumbnailUrl };
+    } else if (checkpoint && shouldRecoverVerdictEvidence(checkpoint.scope, scope, comps.length, activeStage, searching)) {
+      // Recover evidence, not old costs, condition or financial calculations.
+      // Do not persist the transient empty state to the draft.
+      setComps(checkpoint.comps);
+      if (!decodedVehicle?.dealerConfirmedConfiguration && checkpoint.decodedVehicle?.dealerConfirmedConfiguration) {
+        setDecodedVehicle(checkpoint.decodedVehicle);
+        setVehicleIdentityProfile(checkpoint.vehicleIdentityProfile);
+      }
+      setMarketCheckSearchMeta(checkpoint.marketCheckSearchMeta);
+      setMarketCheckApiUsage(checkpoint.marketCheckApiUsage);
+      setMarketCheckStatus(checkpoint.marketCheckStatus);
+      setCompletedConfigurationSearchScope(checkpoint.completedConfigurationSearchScope);
+      setConfigurationSearchOutcome(checkpoint.configurationSearchOutcome);
+      if (!vehicleThumbnailUrl) setVehicleThumbnailUrl(checkpoint.vehicleThumbnailUrl);
+      console.warn("Restored unexpectedly cleared market evidence for the active verdict.");
       return;
     }
-
+    if (initialSavedEvaluationId) return;
+    // A second evaluator tab must not silently replace this draft. Keep the
+    // current in-memory evaluation available, but stop autosaving stale state.
     try {
-      window.localStorage.setItem(
-        draftStorageKey,
-        JSON.stringify({
+      if (window.localStorage.getItem(draftStorageKey) !== lastDraftWriteRef.current) {
+        setDraftPersistenceWarning("Another evaluator tab changed the local draft. This evaluation is still available here; save it to Pipeline before leaving this tab.");
+        return;
+      }
+      if (checkpoint && checkpoint.scope === scope && activeStage === "verdict" && !comps.length) return;
+      const nextDraft = JSON.stringify({
           activeStage,
           evaluationUsageId,
           vin,
@@ -1604,9 +1656,12 @@ export function EvaluationWorkspace({
           marketCheckStatus,
           marketCheckSearchMeta,
           marketCheckApiUsage,
-        }),
-      );
+        });
+      window.localStorage.setItem(draftStorageKey, nextDraft);
+      lastDraftWriteRef.current = nextDraft;
+      setDraftPersistenceWarning("");
     } catch (error) {
+      setDraftPersistenceWarning("Browser draft storage is unavailable. Save this evaluation to Pipeline before leaving this tab.");
       console.error("Failed to save local evaluator draft:", error);
     }
   }, [
@@ -1639,6 +1694,11 @@ export function EvaluationWorkspace({
     marketCheckStatus,
     marketCheckSearchMeta,
     marketCheckApiUsage,
+    vehicleThumbnailUrl,
+    evaluationRunning,
+    marketCheckLoading,
+    compSearchImproving,
+    autoDevDiscoveryLoading,
     draftReady,
     initialSavedEvaluationId,
   ]);
@@ -2278,6 +2338,8 @@ export function EvaluationWorkspace({
     vinOverride?: string,
   ): Promise<VinDecodeResult | null> {
     const vinToDecode = (vinOverride ?? vin).trim().toUpperCase();
+    const request = ++vinDecodeRequestRef.current;
+    const startingStage = liveStageRef.current;
 
     setVinDecodeLoading(true);
     setVinDecodeError("");
@@ -2309,6 +2371,7 @@ export function EvaluationWorkspace({
       }
 
       const data = JSON.parse(responseText);
+      if (request !== vinDecodeRequestRef.current || liveStageRef.current !== startingStage) return null;
 
       setMarketCheckApiUsage(data.apiUsage || null);
 
@@ -2341,11 +2404,11 @@ export function EvaluationWorkspace({
 
       return decoded;
     } catch (error) {
-      setVinDecodeError(
-        error instanceof Error ? error.message : "VIN decode failed.",
-      );
+      if (request === vinDecodeRequestRef.current && liveStageRef.current === startingStage) {
+        setVinDecodeError(error instanceof Error ? error.message : "VIN decode failed.");
+      }
     } finally {
-      setVinDecodeLoading(false);
+      if (request === vinDecodeRequestRef.current) setVinDecodeLoading(false);
     }
 
     return null;
@@ -2437,6 +2500,7 @@ export function EvaluationWorkspace({
   }
 
   function resetForDecodedVin(decoded: VinDecodeResult) {
+    verdictEvidenceCheckpoint.current = null;
     setDecodedVehicle(decoded);
     setVehicleIdentityProfile(
       buildDeterministicVehicleIdentityProfile(decoded),
@@ -4217,6 +4281,8 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
+    verdictEvidenceCheckpoint.current = null;
+    vinDecodeRequestRef.current++;
     setConfigurationDialogOpen(false);setConfigurationReassessed(null);setCompletedConfigurationSearchScope(null);setConfigurationSearchOutcome(null);pendingConfigurationReassessment.current=null;
     failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
@@ -4644,6 +4710,7 @@ export function EvaluationWorkspace({
       : hasManualQuickEvalBasics;
 
   function startQuickEvaluation() {
+    verdictEvidenceCheckpoint.current = null;
     setNotes("");
     setAiSummaryError("");
     setAiSummaryLoadingMode(null);
@@ -7448,6 +7515,7 @@ export function EvaluationWorkspace({
         />
 
         <div className="mx-auto w-[92vw] max-w-[1720px] px-2 py-4 sm:px-3 lg:px-4">
+          {draftPersistenceWarning && <p role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">{draftPersistenceWarning}</p>}
           {needsDealershipZip ? <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">Set your dealership ZIP code so Lot Logic can search your local market. <Link href="/settings?tab=organization" className="font-black underline">Set dealership ZIP →</Link></div> : null}
 
           {activeStage === "verdict" ? (
