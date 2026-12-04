@@ -1167,6 +1167,7 @@ export function EvaluationWorkspace({
 
   const [quickEvalOpen, setQuickEvalOpen] = useState(false);
   const [quickEvalMode, setQuickEvalMode] = useState<"vin" | "manual">("vin");
+  const verdictVehicleEditRef = useRef<{ vin: string; manual: ManualVehicleBasics; mileage: number; evaluation: ValuationInput; source: string; count: number; manualCosts: boolean } | null>(null);
   const [vehicleDetailsOpen, setVehicleDetailsOpen] = useState(false);
   const [vehicleThumbnailUrl, setVehicleThumbnailUrl] = useState("");
   const [vehicleThumbnailLoading, setVehicleThumbnailLoading] = useState(false);
@@ -2389,8 +2390,9 @@ export function EvaluationWorkspace({
     vinOverride?: string,
   ): Promise<VinDecodeResult | null> {
     const vinToDecode = (vinOverride ?? vin).trim().toUpperCase();
-    const request = ++vinDecodeRequestRef.current;
     const startingStage = liveStageRef.current;
+    if (startingStage === "verdict" && decodedVehicle?.vin?.trim().toUpperCase() === vinToDecode) return decodedVehicle;
+    const request = ++vinDecodeRequestRef.current;
 
     setVinDecodeLoading(true);
     setVinDecodeError("");
@@ -4765,7 +4767,52 @@ export function EvaluationWorkspace({
       ? vin.trim().length >= 17
       : hasManualQuickEvalBasics;
 
+  function openVerdictVehicleEditor() {
+    verdictVehicleEditRef.current = { vin, manual: manualVehicle, mileage: targetMileage, evaluation, source: auctionSite, count: comps.length, manualCosts: manuallyEditedCostsRef.current };
+    setQuickEvalMode(vin ? "vin" : "manual");
+    setQuickEvalOpen(true);
+  }
+
+  function cancelVerdictVehicleEditor() {
+    const before = verdictVehicleEditRef.current;
+    if (before) {
+      setVin(before.vin);
+      setManualVehicle(before.manual);
+      setTargetMileage(before.mileage);
+      setEvaluation(before.evaluation);
+      setAuctionSite(before.source);
+      manuallyEditedCostsRef.current = before.manualCosts;
+    }
+    verdictVehicleEditRef.current = null;
+    setQuickEvalOpen(false);
+  }
+
   function startQuickEvaluation() {
+    const before = verdictVehicleEditRef.current;
+    verdictVehicleEditRef.current = null;
+    if (before && activeStage === "verdict") {
+      const normalized = (value: string) => value.trim().toUpperCase();
+      const sameVehicle = quickEvalMode === "vin"
+        ? Boolean(before.vin && normalized(vin) === normalized(before.vin))
+        : !before.vin && (["year", "make", "model", "trim", "bodyClass"] as const).every(key => normalized(manualVehicle[key]) === normalized(before.manual[key]));
+      setQuickEvalOpen(false);
+      if (sameVehicle) {
+        // Financial changes and mileage corrections do not change the car.
+        // Retain raw evidence and condition; mileage normalization is derived.
+        setCostEditEvidenceAudit({ before: before.count, phase: "Vehicle editor applied; identity unchanged" });
+        return;
+      }
+      // A genuinely different car must go through the normal evaluation flow.
+      // Never clear the evidence while leaving the old Verdict on screen.
+      resetPreviousEvaluationResults({ preserveVehicleInfo: true });
+      setDecodedVehicle(null);
+      setVehicleIdentityProfile(null);
+      setEvaluationUsageId(createEvaluationUsageId());
+      setVehicleStepConfirmed(false);
+      setConditionStepConfirmed(false);
+      setActiveStage("vehicle");
+      return;
+    }
     try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
     setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
@@ -5638,17 +5685,16 @@ export function EvaluationWorkspace({
             <div className="flex items-start justify-between gap-4 px-6 py-5">
               <div>
                 <h2 className="text-[20px] font-extrabold tracking-[-0.025em] text-slate-950">
-                  Quick Start Evaluation
+                  Edit Vehicle & Purchase Price
                 </h2>
                 <p className="mt-1 text-sm font-medium text-slate-500">
-                  Enter a VIN to start. Mileage and current bid can be added now
-                  or later.
+                  Editing the same vehicle preserves its market evidence. A different vehicle starts a fresh review.
                 </p>
               </div>
 
               <button
                 type="button"
-                onClick={() => setQuickEvalOpen(false)}
+                onClick={cancelVerdictVehicleEditor}
                 className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Close quick evaluation"
               >
@@ -5833,7 +5879,7 @@ export function EvaluationWorkspace({
             <div className="flex justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
               <button
                 type="button"
-                onClick={() => setQuickEvalOpen(false)}
+                onClick={cancelVerdictVehicleEditor}
                 className="rounded-xl border border-slate-300 bg-white px-5 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
               >
                 Cancel
@@ -5845,7 +5891,7 @@ export function EvaluationWorkspace({
                 disabled={!hasQuickEvalBasics}
                 className="rounded-xl bg-slate-950 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400"
               >
-                Start Evaluation
+                Apply Changes
               </button>
             </div>
           </div>
@@ -7589,10 +7635,7 @@ export function EvaluationWorkspace({
                   <button
                     type="button"
                     data-evaluation-entry-action="true"
-                    onClick={() => {
-                      setQuickEvalMode(vin ? "vin" : "manual");
-                      setQuickEvalOpen(true);
-                    }}
+                    onClick={openVerdictVehicleEditor}
                     className="text-xs font-black text-blue-700 hover:text-blue-900"
                   >
                     Edit
@@ -8587,6 +8630,7 @@ export function EvaluationWorkspace({
                     <h2 className="text-base font-black text-slate-950">Lot Logic Verdict</h2>
                     <button type="button" onClick={()=>setWhyLotLogicOpen(true)} className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict : <>{lotLogicIcon}{lotLogicLabel}</>} ⓘ</button>
                   </div>
+                  {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && costEditEvidenceAudit && <p className="mt-2 text-[10px] font-semibold text-slate-600">Cost edit: {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}</p>}
                   <div className="mt-4 grid gap-2 border-t border-current/10 pt-4 text-center sm:grid-cols-3 sm:gap-3">
                     <button
                       type="button"
