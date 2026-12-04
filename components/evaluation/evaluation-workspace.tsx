@@ -1158,6 +1158,8 @@ export function EvaluationWorkspace({
   const [conditionAnalysisProgressIndex, setConditionAnalysisProgressIndex] =
     useState(0);
   const [allInCostOpen, setAllInCostOpen] = useState(false);
+  const [pendingPurchasePrice, setPendingPurchasePrice] = useState("");
+  const [costEditEvidenceAudit, setCostEditEvidenceAudit] = useState<{ before: number; phase: string } | null>(null);
   const [dealSources,setDealSources] = useState<DealSourceProfile[]>(defaultDealSources);
   const [dealSourcesOpen,setDealSourcesOpen] = useState(false);
   const manuallyEditedCostsRef = useRef(false);
@@ -1415,6 +1417,28 @@ export function EvaluationWorkspace({
       }
 
       const draft = JSON.parse(rawDraft);
+      // A cost-edit checkpoint is tab-local and survives an unexpected remount.
+      // It must match the exact evaluation, vehicle/configuration and mileage.
+      try {
+        const saved = window.sessionStorage.getItem(draftStorageKey + ":cost-edit");
+        const checkpoint = saved ? JSON.parse(saved) : null;
+        const scope = verdictEvidenceScope(draft);
+        if (draft.activeStage === "verdict" && scope && checkpoint?.scope === scope &&
+            Array.isArray(checkpoint.comps) && checkpoint.comps.length > 0) {
+          setCostEditEvidenceAudit({ before: checkpoint.comps.length, phase: "Draft reopened after cost edit" });
+          if (!Array.isArray(draft.comps) || draft.comps.length === 0) {
+            for (const field of ["comps", "decodedVehicle", "vehicleIdentityProfile", "marketCheckSearchMeta",
+              "marketCheckApiUsage", "marketCheckStatus", "completedConfigurationSearchScope",
+              "configurationSearchOutcome", "vehicleThumbnailUrl"] as const) {
+              draft[field] = checkpoint[field];
+            }
+            setCostEditEvidenceAudit({ before: checkpoint.comps.length, phase: "Recovered market evidence after remount" });
+          }
+        }
+      } catch (error) {
+        console.warn("Could not read cost-edit recovery checkpoint", error);
+      }
+      if (typeof draft.vehicleThumbnailUrl === "string") setVehicleThumbnailUrl(draft.vehicleThumbnailUrl);
 
       setEvaluationUsageId(
         typeof draft.evaluationUsageId === "string" && draft.evaluationUsageId.trim()
@@ -1656,6 +1680,7 @@ export function EvaluationWorkspace({
           marketCheckStatus,
           marketCheckSearchMeta,
           marketCheckApiUsage,
+          vehicleThumbnailUrl,
         });
       window.localStorage.setItem(draftStorageKey, nextDraft);
       lastDraftWriteRef.current = nextDraft;
@@ -2180,6 +2205,32 @@ export function EvaluationWorkspace({
     </>;
   }
 
+  function openAllInCostEditor() {
+    setPendingPurchasePrice(String(valuationInput.currentBid || ""));
+    const scope = verdictEvidenceScope({ evaluationUsageId, vin, decodedVehicle, targetMileage });
+    setCostEditEvidenceAudit({ before: comps.length, phase: "Editor opened" });
+    if (scope && comps.length && activeStage === "verdict") {
+      const checkpoint = { scope, comps, decodedVehicle, vehicleIdentityProfile, marketCheckSearchMeta,
+        marketCheckApiUsage, marketCheckStatus, completedConfigurationSearchScope, configurationSearchOutcome, vehicleThumbnailUrl };
+      verdictEvidenceCheckpoint.current = checkpoint;
+      try {
+        window.sessionStorage.setItem(draftStorageKey + ":cost-edit", JSON.stringify(checkpoint));
+      } catch (error) {
+        console.warn("Could not persist cost-edit checkpoint", error);
+      }
+    }
+    setAllInCostOpen(true);
+  }
+
+  function closeAllInCostEditor() {
+    const bid = Number(pendingPurchasePrice.replace(/[^0-9]/g, ""));
+    if (Number.isFinite(bid) && bid > 0 && bid !== valuationInput.currentBid) {
+      updateEvaluationField("currentBid", bid);
+    }
+    setCostEditEvidenceAudit(previous => previous ? { ...previous, phase: "Purchase price applied" } : null);
+    setAllInCostOpen(false);
+  }
+
   function updateAllInCostAmount(
     key:
       | "currentBid"
@@ -2500,6 +2551,8 @@ export function EvaluationWorkspace({
   }
 
   function resetForDecodedVin(decoded: VinDecodeResult) {
+    try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
+    setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
     setDecodedVehicle(decoded);
     setVehicleIdentityProfile(
@@ -4281,6 +4334,8 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
+    try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
+    setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
     vinDecodeRequestRef.current++;
     setConfigurationDialogOpen(false);setConfigurationReassessed(null);setCompletedConfigurationSearchScope(null);setConfigurationSearchOutcome(null);pendingConfigurationReassessment.current=null;
@@ -4363,6 +4418,7 @@ export function EvaluationWorkspace({
   }
 
   function clearLocalDraft() {
+    try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
     // A new evaluation must start in a fresh workspace. Resetting in-place
     // can race with the evaluator draft autosave effect and re-persist the
     // previous vehicle (including its Verdict stage) on refresh.
@@ -4710,6 +4766,8 @@ export function EvaluationWorkspace({
       : hasManualQuickEvalBasics;
 
   function startQuickEvaluation() {
+    try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
+    setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
     setNotes("");
     setAiSummaryError("");
@@ -7177,7 +7235,7 @@ export function EvaluationWorkspace({
                       <dd className="mt-1">
                         <button
                           type="button"
-                          onClick={() => setAllInCostOpen(true)}
+                          onClick={openAllInCostEditor}
                           className="font-black text-slate-950 underline decoration-slate-300 decoration-dotted underline-offset-4 hover:text-blue-700"
                         >
                           {money(displayedCurrentCost)}
@@ -7515,6 +7573,11 @@ export function EvaluationWorkspace({
         />
 
         <div className="mx-auto w-[92vw] max-w-[1720px] px-2 py-4 sm:px-3 lg:px-4">
+          {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && costEditEvidenceAudit && (
+            <p role="status" className="mb-3 rounded-lg bg-slate-100 p-2 text-xs font-semibold text-slate-700">
+              Cost-edit diagnostic · {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}
+            </p>
+          )}
           {draftPersistenceWarning && <p role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">{draftPersistenceWarning}</p>}
           {needsDealershipZip ? <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">Set your dealership ZIP code so Lot Logic can search your local market. <Link href="/settings?tab=organization" className="font-black underline">Set dealership ZIP →</Link></div> : null}
 
@@ -7574,7 +7637,7 @@ export function EvaluationWorkspace({
                 <div className="mt-3 text-lg font-black text-slate-950">
                   {primaryMarket ? primaryEvidenceText : `${compSummary.includedCount} relevant comparisons · ${compSummary.confidence === "High" ? "Strong price evidence" : compSummary.confidence === "Medium" ? "Moderate price evidence" : "Price review recommended"}`}
                 </div>
-                <div className="absolute bottom-4 left-5 rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Ready ✓</div>
+                <div className={`absolute bottom-4 left-5 rounded-full px-3 py-1 text-[10px] font-black ${(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-700"}`}>{(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "Insufficient evidence" : "Ready ✓"}</div>
               </article>
             </section>
           ) : (
@@ -8527,7 +8590,7 @@ export function EvaluationWorkspace({
                   <div className="mt-4 grid gap-2 border-t border-current/10 pt-4 text-center sm:grid-cols-3 sm:gap-3">
                     <button
                       type="button"
-                      onClick={() => setAllInCostOpen(true)}
+                      onClick={openAllInCostEditor}
                       disabled={!hasEvaluationData}
                       className="rounded-xl bg-white/60 px-3 py-3 text-center transition hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-default disabled:bg-white/30 sm:bg-transparent sm:px-0 sm:py-0 sm:hover:bg-white/40"
                     >
@@ -8733,12 +8796,12 @@ export function EvaluationWorkspace({
                   <div>
                     <h2 className="text-lg font-black text-slate-950">All-In Cost</h2>
                     <p className="mt-1 text-xs font-semibold text-slate-500">
-                      Edit any line item or remove it from the estimate. Changes update the deal economics immediately.
+                      Edit any line item or remove it from the estimate. Purchase price is applied when you close; other costs update immediately.
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setAllInCostOpen(false)}
+                    onClick={closeAllInCostEditor}
                     className="text-slate-400 hover:text-slate-700"
                     aria-label="Close all-in cost breakdown"
                   >
@@ -8757,10 +8820,10 @@ export function EvaluationWorkspace({
                             <input
                               type="text"
                               inputMode="numeric"
-                              value={formatNumberInput(item.amount)}
+                              value={item.key === "currentBid" ? pendingPurchasePrice : formatNumberInput(item.amount)}
                               onFocus={(event) => event.currentTarget.select()}
                               onChange={(event) =>
-                                updateAllInCostText(item.key, event.target.value)
+                                item.key === "currentBid" ? setPendingPurchasePrice(event.target.value.replace(/[^0-9,]/g, "")) : updateAllInCostText(item.key, event.target.value)
                               }
                               aria-label={`Edit ${item.label}`}
                               className="min-w-0 w-full rounded-lg bg-transparent px-2 py-2 text-right text-sm font-black text-slate-950 outline-none"
@@ -8798,7 +8861,7 @@ export function EvaluationWorkspace({
                     ))}
                     <div className="flex items-center justify-between gap-4 bg-slate-50 px-4 py-3">
                       <span className="text-sm font-black text-slate-950">Total all-in cost</span>
-                      <span className="text-lg font-black text-slate-950">{money(valuation.allInCost)}</span>
+                      <span className="text-lg font-black text-slate-950">{money(valuation.allInCost + (Number(pendingPurchasePrice.replace(/[^0-9]/g, "")) > 0 ? Number(pendingPurchasePrice.replace(/[^0-9]/g, "")) - valuationInput.currentBid : 0))}</span>
                     </div>
                   </div>
 
@@ -8808,7 +8871,7 @@ export function EvaluationWorkspace({
                 <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-5 py-4">
                   <button
                     type="button"
-                    onClick={() => setAllInCostOpen(false)}
+                    onClick={closeAllInCostEditor}
                     className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-black text-white hover:bg-slate-800"
                   >
                     Close
