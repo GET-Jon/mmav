@@ -1,4 +1,5 @@
 import type { MarketComp } from "@/types/comps";
+import { canonicalDrivetrain, compareDrivetrain } from "./marketcheck/vehicle-identity";
 
 /**
  * Primary vs supporting are PRICING roles, not vehicle-identity tiers.
@@ -31,16 +32,6 @@ export type PrimaryCohort<T extends PricingPeer> = {
   unverifiedConfigCount: number;
 };
 
-function canonicalDrive(value: string | null | undefined) {
-  const text = String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (!text) return null;
-  if (/quattro|4matic|xdrive|all wheel|\bawd\b/.test(text)) return "awd";
-  if (/four wheel|4 wheel|\b4wd\b|\b4x4\b/.test(text)) return "4wd";
-  if (/front wheel|\bfwd\b|fronttrak/.test(text)) return "fwd";
-  if (/rear wheel|\brwd\b/.test(text)) return "rwd";
-  return null;
-}
-
 function canonicalFuel(value: string | null | undefined) {
   const text = String(value || "").toLowerCase();
   if (!text) return null;
@@ -57,29 +48,18 @@ function engineSize(value: string | null | undefined) {
   return match ? Number(match[1]) : null;
 }
 
-function knownConfigurationDiffers(
-  subject: SubjectPricingProfile,
-  comp: MarketComp,
-) {
+export function primaryConfiguration(subject: SubjectPricingProfile, comp: MarketComp) {
   const details = comp.marketCheckDetails;
-  const targetDrive = canonicalDrive(subject.drivetrain);
-  const listingDrive = canonicalDrive(details?.drivetrain);
-  if (targetDrive && listingDrive && targetDrive !== listingDrive) return true;
-
-  const targetFuel = canonicalFuel(subject.fuelType);
-  const listingFuel = canonicalFuel(details?.fuelType);
-  if (targetFuel && listingFuel && targetFuel !== listingFuel) return true;
-
-  const targetEngine = engineSize(subject.engine);
-  const listingEngine = engineSize(details?.engine);
-  if (targetEngine && listingEngine && targetEngine !== listingEngine) return true;
-  return false;
+  return {
+    subject: { drive: canonicalDrivetrain(subject.drivetrain), fuel: canonicalFuel(subject.fuelType), engine: engineSize(subject.engine) },
+    candidate: { drive: canonicalDrivetrain(details?.drivetrain), fuel: canonicalFuel(details?.fuelType), engine: engineSize(details?.engine) },
+  };
 }
-
+export type PrimaryTrace = { id: string; stage: string; reasons: string[]; configuration?: ReturnType<typeof primaryConfiguration>; unverified?: boolean };
 function configurationUnverified(subject: SubjectPricingProfile, comp: MarketComp) {
   const details = comp.marketCheckDetails;
   return Boolean(
-    (canonicalDrive(subject.drivetrain) && !canonicalDrive(details?.drivetrain)) ||
+    (["partial", "unknown"].includes(compareDrivetrain(subject.drivetrain, details?.drivetrain)) && Boolean(canonicalDrivetrain(subject.drivetrain))) ||
     (canonicalFuel(subject.fuelType) && !canonicalFuel(details?.fuelType)) ||
     (engineSize(subject.engine) && !engineSize(details?.engine)),
   );
@@ -90,6 +70,7 @@ export function buildPrimaryPricingCohort<T extends PricingPeer>(
   entries: T[],
   subject: SubjectPricingProfile,
   minPrimary = 4,
+  trace?: (row: PrimaryTrace) => void,
 ): PrimaryCohort<T> {
   const hasYear = Number.isInteger(subject.year) && Number(subject.year) >= 1900;
   const validMileage = Number.isFinite(subject.mileage) && subject.mileage >= 0;
@@ -98,15 +79,22 @@ export function buildPrimaryPricingCohort<T extends PricingPeer>(
   let unverifiedConfigCount = 0;
   for (const entry of entries) {
     const { comp, mileage } = entry;
-    const eligible = hasYear && validMileage &&
-      comp.equivalenceTier === "direct" &&
-      Number(comp.qualityScore) >= 75 &&
-      comp.dealerDecision !== "include" &&
-      Math.abs(comp.year - Number(subject.year)) <= 1 &&
-      Math.abs(mileage.mileageDelta) <= 20000 &&
-      !mileage.capped &&
-      mileage.reliability === "normal" &&
-      !knownConfigurationDiffers(subject, comp);
+    const config = primaryConfiguration(subject, comp);
+    const reasons = [
+      !hasYear && "subject_year_invalid",
+      !validMileage && "subject_mileage_invalid",
+      comp.equivalenceTier !== "direct" && "identity_not_direct",
+      !(Number(comp.qualityScore) >= 75) && "quality_below_75",
+      comp.dealerDecision === "include" && "manual_include",
+      !(Math.abs(comp.year - Number(subject.year)) <= 1) && "year_gap_over_1",
+      !(Math.abs(mileage.mileageDelta) <= 20000) && "mileage_gap_over_20000",
+      mileage.capped && "mileage_capped",
+      mileage.reliability !== "normal" && "mileage_not_normal",
+      compareDrivetrain(subject.drivetrain, comp.marketCheckDetails?.drivetrain) === "conflict" && "drive_conflict",
+      ...(["fuel", "engine"] as const).map(k => config.subject[k] && config.candidate[k] && config.subject[k] !== config.candidate[k] ? k + "_conflict" : false),
+    ].filter((reason): reason is string => typeof reason === "string");
+    const eligible = reasons.length === 0;
+    trace?.({ id: comp.id, stage: eligible ? "primary" : "supporting", reasons, configuration: config, unverified: configurationUnverified(subject, comp) });
     if (eligible) {
       primary.push(entry);
       if (configurationUnverified(subject, comp)) unverifiedConfigCount++;

@@ -1,7 +1,8 @@
 "use client";
 
+import type { AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { DealStatusSelect } from "@/components/deals/deal-status-select";
 
 type SavedEvaluation = {
@@ -19,6 +20,8 @@ type SavedEvaluation = {
   stretch_bid: number | null;
   expected_gross_profit: number | null;
   decision: string | null;
+  shadow_review?: AcquisitionSnapshot | null;
+  shadow_legacy_verdict?: string | null;
   risk_grade: string | null;
   auction_site?: string | null;
   created_by?: string | null;
@@ -89,15 +92,70 @@ function formatDate(value: string) {
 }
 
 function decisionClass(decision: string | null) {
-  if (decision === "Pass") {
+  if (decision?.startsWith("Pass") || (decision?.startsWith("Above target") || decision?.startsWith("Above buy target")) || decision?.startsWith("No viable")) {
     return "bg-red-100 text-red-700";
   }
 
-  if (decision === "Watch / Stretch Only") {
+  if (decision === "Watch / Stretch Only" || decision?.startsWith("Worth investigating") || decision?.startsWith("Review") || decision?.startsWith("More") || decision?.startsWith("Incomplete") || decision?.startsWith("Speculative") || decision?.startsWith("Price needed")) {
     return "bg-amber-100 text-amber-700";
   }
 
   return "bg-emerald-100 text-emerald-700";
+}
+
+const engineReview = process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1";
+
+function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const review = evaluation.shadow_review;
+  const decision = review?.decision.verdict ?? evaluation.decision ?? "—";
+  const compact = decision === "Pricing Verification Required" ? "Verify pricing" : decision.split(" — ")[0];
+  const color = decision === "Pricing Verification Required" ? "bg-amber-100 text-amber-700" : decisionClass(decision);
+  if (!engineReview) {
+    return <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${decisionClass(decision)}`}>{decision}</span>;
+  }
+  return <>
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-label={`Decision details: ${decision} for ${evaluation.vehicle_title || "vehicle"}`}
+      title={decision}
+      onClick={() => dialogRef.current?.showModal()}
+      className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 text-left text-xs font-bold leading-tight hover:ring-1 hover:ring-current focus-visible:outline-2 focus-visible:outline-offset-2 ${color}`}
+    >
+      <span className="whitespace-normal">{compact}</span>
+      <span aria-hidden="true" className="shrink-0">›</span>
+    </button>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-md overflow-y-auto whitespace-normal rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/40"
+      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-slate-100 p-4">
+        <div>
+          <p className="text-xs font-semibold text-slate-500">{evaluation.vehicle_title || "Vehicle"}</p>
+          <h2 id={titleId} className="mt-1 text-base font-bold">{decision}</h2>
+        </div>
+        <button type="button" aria-label="Close decision details" onClick={() => dialogRef.current?.close()} className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-slate-100 text-lg font-bold hover:bg-slate-200">×</button>
+      </div>
+      <div className="space-y-3 p-4 text-sm">
+        {review ? <>
+          <dl className="grid grid-cols-2 gap-3">
+            <div><dt className="text-xs text-slate-500">Expected max buy</dt><dd className="font-bold">{money(review.decision.expectedCeiling)}</dd></div>
+            <div><dt className="text-xs text-slate-500">Conservative max buy</dt><dd className="font-bold">{money(review.decision.adverseCeiling)}</dd></div>
+            <div><dt className="text-xs text-slate-500">Evidence confidence</dt><dd className="font-semibold">{review.decision.confidence}</dd></div>
+            {review.economics && <div><dt className="text-xs text-slate-500">Deal economics</dt><dd className="font-semibold">{review.economics.supported===null?"—":review.economics.supported+"/100"} · {review.economics.evidence} pricing evidence</dd><dd className="text-xs text-slate-500">Expected: {review.economics.expected ?? "—"}/100 · Downside: {review.economics.downside ?? "—"}/100</dd></div>}
+            {review.dealerFit && <div><dt className="text-xs text-slate-500">Dealer fit</dt><dd className="font-semibold">{review.dealerFit.score}/100 · {review.dealerFit.label}</dd></div>}
+          </dl>
+          {review.decision.nextActions.length > 0 && <div className="rounded-lg bg-slate-50 p-3"><p className="font-bold">Next steps</p><ul className="mt-1 list-disc space-y-1 pl-4">{review.decision.nextActions.map((action, index) => <li key={index}>{action}</li>)}</ul></div>}
+          <p className="border-t border-slate-100 pt-2 text-xs text-violet-700">Development only: 2.0 saved · 1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
+        </> : <p className="text-xs text-slate-500">Saved with Lot Logic 1.0 — no 2.0 review available.</p>}
+        <Link href={`/deals/${evaluation.id}`} className="inline-block font-semibold text-blue-700 hover:underline">Open full evaluation →</Link>
+      </div>
+    </dialog>
+  </>;
 }
 
 function compactUserLabel(emailOrName?: string | null) {
@@ -176,7 +234,7 @@ export function DealsPipelineTable({
             evaluation.vin,
             evaluation.auction_site,
             evaluation.risk_grade,
-            evaluation.decision,
+            evaluation.shadow_review?.decision.verdict ?? evaluation.decision,
             evaluation.created_by_email,
             evaluation.updated_by_email,
           ]
@@ -194,7 +252,7 @@ export function DealsPipelineTable({
       .sort((a, b) => {
         if (sortBy === "profit") {
           return (
-            (b.expected_gross_profit || 0) - (a.expected_gross_profit || 0)
+            ((b.shadow_review ? b.shadow_review.profit : b.expected_gross_profit) ?? 0) - ((a.shadow_review ? a.shadow_review.profit : a.expected_gross_profit) ?? 0)
           );
         }
 
@@ -296,13 +354,13 @@ export function DealsPipelineTable({
             <col className="w-[9%]" />
             <col className="w-[6%]" />
             <col className="w-[12%]" />
-            <col className="w-[25%]" />
+            <col className={engineReview ? "w-[20%]" : "w-[25%]"} />
             <col className="w-[8%]" />
             <col className="w-[9%]" />
             <col className="w-[8%]" />
             <col className="w-[8%]" />
             <col className="w-[6%]" />
-            <col className="w-[9%]" />
+            <col className={engineReview ? "w-[14%]" : "w-[9%]"} />
           </colgroup>
           <thead className="bg-slate-50 text-xs uppercase text-slate-500">
             <tr>
@@ -312,7 +370,7 @@ export function DealsPipelineTable({
               <th className="px-4 py-3">Vehicle</th>
               <th className="px-4 py-3">Mileage</th>
               <th className="whitespace-nowrap px-3 py-3">Current Bid</th>
-              <th className="px-4 py-3">Target</th>
+              <th className="px-4 py-3">{engineReview ? "Retail" : "Target"}</th>
               <th className="px-4 py-3">Profit</th>
               <th className="px-4 py-3">Risk</th>
               <th className="whitespace-nowrap px-3 py-3">Decision</th>
@@ -360,11 +418,11 @@ export function DealsPipelineTable({
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
-                  {money(evaluation.target_resale_used)}
+                  {money(evaluation.shadow_review ? evaluation.shadow_review.retail : evaluation.target_resale_used)}
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3 font-semibold">
-                  {money(evaluation.expected_gross_profit)}
+                  {money(evaluation.shadow_review ? evaluation.shadow_review.profit : evaluation.expected_gross_profit)}
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
@@ -372,13 +430,7 @@ export function DealsPipelineTable({
                 </td>
 
                 <td className="whitespace-nowrap px-3 py-3">
-                  <span
-                    className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${decisionClass(
-                      evaluation.decision
-                    )}`}
-                  >
-                    {evaluation.decision || "—"}
-                  </span>
+                  <DecisionPill evaluation={evaluation} />
                 </td>
               </tr>
             ))}

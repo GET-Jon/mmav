@@ -1,4 +1,4 @@
-import { buildDiscoveryModels } from "./discovery-models";
+import { buildDiscoveryModels, buildTargetedDiscoveryQueries, hasPropulsionRetrievalTranslation } from "./discovery-models";
 import { buildAutoDevCompCandidates, excludeSubjectVinComps, mergeCompCandidates } from "./qualified-comps";
 import type { VehicleIdentity } from "../marketcheck/vehicle-equivalence";
 import type { MarketComp } from "../../types/comps";
@@ -27,6 +27,19 @@ export function assertAutoDevCompRegressionCases() {
   test(order[0] === "TTS" && order[1] === "TT", "exact TTS searched before broad TT provider aliases");
   test(buildDiscoveryModels("Audi", "TTS", "Prestige", ["tt", "TT", "TTS"]).length === 2,
     "duplicate aliases cannot waste national provider calls");
+  const hybrid={make:"Toyota",model:"RAV4",trim:"XLE HV",fuelType:"hybrid"};
+  const hybridQueries=buildTargetedDiscoveryQueries(hybrid);
+  test(hybridQueries[0].model==="RAV4 Hybrid"&&hybridQueries[0].trim==="xle","hybrid model alias and core grade get exact search priority");
+  test(hybridQueries.some(q=>q.model==="RAV4"&&q.trim==="XLE HV"),"original dealer-confirmed name remains a fallback");
+  const hondaQueries=buildTargetedDiscoveryQueries({make:"Honda",model:"CR-V",trim:"Sport Hybrid",fuelType:"hybrid"});
+  test(hondaQueries[0].model==="CR-V Hybrid"&&hondaQueries[0].trim==="sport","shared propulsion translation preserves model punctuation across manufacturers");
+  const fordQueries=buildTargetedDiscoveryQueries({make:"Ford",model:"Escape",trim:"SEL Plug-in Hybrid",fuelType:"plug-in hybrid"});
+  test(fordQueries[0].model==="Escape Plug-in Hybrid"&&fordQueries[0].trim==="sel"&&!fordQueries.some(q=>q.model==="Escape Hybrid"),"plug-in hybrid stays distinct from conventional hybrid");
+  const tesla={make:"Tesla",model:"Model 3",trim:"Performance",fuelType:"electric"};
+  test(buildTargetedDiscoveryQueries(tesla)[0].model==="Model 3"&&!hasPropulsionRetrievalTranslation(tesla),"successful dedicated EV query stays unchanged");
+  test(buildTargetedDiscoveryQueries({make:"Toyota",model:"RAV4",trim:"XLE HV",fuelType:"electric"})[0].model==="RAV4","conflicting propulsion cannot synthesize aliases");
+  test(buildTargetedDiscoveryQueries({make:"Toyota",model:"RAV4",trim:"XLE/XSE HV",fuelType:"hybrid"})[0].trim==="XLE/XSE HV","ambiguous grade is not silently collapsed");
+  test(hasPropulsionRetrievalTranslation(hybrid),"earlier unnormalized hybrid search is eligible for the refined query");
   const data = buildAutoDevCompCandidates([
     row,
     { ...row, vin: "TRUK1AFK2B1016841", trim: "Premium Plus" },

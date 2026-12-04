@@ -1,3 +1,6 @@
+import { derivativeQueries } from "../marketcheck/model-derivative";
+import { hasPropulsionRetrievalTranslation } from "../autodev/discovery-models";
+
 export type CompSearchAction =
   | "complete"
   | "broaden-vehicle"
@@ -43,13 +46,37 @@ export type CompSearchReportEntry = {
   createdAt: string;
 };
 
+// Configuration discovery is independent of geographic expansion. Store the
+// completed scope, not a transient pending flag, so restored evaluations and
+// changes to the subject cannot inherit completion for a different vehicle.
+export function configurationSearchScope(input: {
+  year: string | number; make: string; model: string; vin?: string;
+  mileage: number; trim?: string; drivetrain?: string; cab?: string;
+  bed?: string; cylinders?: string; fuelType?: string;
+}): string | null {
+  const normalize = (value: unknown) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!input.year || !input.make || !input.model || !(input.mileage > 0) ||
+      !normalize(input.trim) || /^(base|unknown|unspecified)$/.test(normalize(input.trim))) return null;
+  return JSON.stringify([input.year, input.make, input.model, input.vin, input.mileage,
+    input.trim, input.drivetrain, input.cab, input.bed, input.cylinders,
+    ...(derivativeQueries(input).length?["derivative-retrieval-v1"]:[]),
+    ...(hasPropulsionRetrievalTranslation({...input,trim:input.trim||""})?["propulsion-retrieval-v2"]:[])].map(normalize));
+}
+
+export function needsConfigurationSearch(scope: string | null, completedScope: string | null): boolean {
+  return scope !== null && scope !== completedScope;
+}
+
 function normalizedConfidence(value: string) {
   return String(value || "").trim().toLowerCase();
 }
 
 export function recommendCompSearchAction(
   input: CompSearchOrchestrationInput,
+  displayedEvidence?: { count: number; closeCount: number; confidence: string } | null,
 ): CompSearchRecommendation {
+  // A preview must route based on the same evidence shown to the dealer.
+  if (displayedEvidence) input = { ...input, includedCount: displayedEvidence.count, primaryCompCount: displayedEvidence.closeCount, confidence: displayedEvidence.confidence };
   const confidence = normalizedConfidence(input.confidence);
   const evidenceIsUsable =
     (input.primaryCompCount ?? input.includedCount) >= 4 && confidence !== "low" && confidence !== "weak";
