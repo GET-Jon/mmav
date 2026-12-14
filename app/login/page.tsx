@@ -6,6 +6,34 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { LotLogicLogo } from "@/components/branding/lot-logic-logo";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
+function loginErrorMessage(error: unknown): string {
+  const details = typeof error === "object" && error !== null
+    ? error as { message?: unknown; code?: unknown; status?: unknown; name?: unknown }
+    : {};
+  const message = typeof details.message === "string" ? details.message.toLowerCase() : "";
+  const code = details.code;
+  const status = details.status;
+
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You appear to be offline. Check your internet connection and try again.";
+  }
+  if (status === 429 || code === "over_request_rate_limit" || code === "over_email_send_rate_limit") {
+    return "Too many attempts. Please wait a moment before trying again.";
+  }
+  if (code === "invalid_credentials" || message.includes("invalid login credentials")) {
+    return "The email or password is incorrect. Check your details or try a magic link.";
+  }
+  if (code === "email_not_confirmed") {
+    return "Please confirm your email address before signing in. Check your inbox for the confirmation email.";
+  }
+  if (details.name === "AuthRetryableFetchError" || status === 0 ||
+      (typeof status === "number" && status >= 500) ||
+      /failed to fetch|fetch failed|networkerror|network error|load failed|timed? ?out/.test(message)) {
+    return "We're having trouble connecting to our sign-in service. Please check your connection and try again shortly.";
+  }
+  return "We couldn't complete your sign-in request. Please try again. If the problem persists, contact Lot Logic support.";
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -27,9 +55,8 @@ function LoginForm() {
     setLoading(true);
     setStatus("");
 
-    const supabase = createSupabaseBrowserClient();
-
     try {
+      const supabase = createSupabaseBrowserClient();
       if (mode === "magic") {
         const { error } = await supabase.auth.signInWithOtp({
           email,
@@ -58,7 +85,7 @@ function LoginForm() {
       router.push(next);
       router.refresh();
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Login failed.");
+      setStatus(loginErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -163,7 +190,7 @@ function LoginForm() {
             </button>
 
             {status ? (
-              <div className="rounded-xl bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700">
+              <div role="status" aria-live="polite" className="rounded-xl bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700">
                 {status}
               </div>
             ) : null}
