@@ -26,6 +26,7 @@ export function PurchasingPreferencesEditor({ initial, canEdit, onSaved }: { ini
   const [draft, setDraft] = useState(() => fields(initial));
   const [saved, setSaved] = useState(() => fields(initial));
   const [saving, setSaving] = useState(false);
+  const [step, setStep] = useState(0);
   const [status, setStatus] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const change = (key: keyof typeof draft, value: string) => { setDraft(d => ({...d,[key]:value})); setStatus(""); };
@@ -52,16 +53,21 @@ export function PurchasingPreferencesEditor({ initial, canEdit, onSaved }: { ini
     } catch (e) { setStatus(e instanceof Error ? e.message : "Could not save preferences."); }
     finally { setSaving(false); }
   }
+  const questions = ["Which manufacturers do you prefer?", "Which manufacturers do you generally avoid?", "Which vehicle types do you prefer?", "What model years do you typically buy?", "What is your preferred maximum mileage?"];
   const inputClass = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:bg-slate-50";
   return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
     <h2 className="text-xl font-black text-slate-950">What do you typically like to buy?</h2>
     <p className="mt-1 text-sm text-slate-600">Answer any of these questions to personalize Dealer Fit. Leave any field blank if you have no preference.</p>
-    <fieldset disabled={!canEdit || saving} className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {listFields.map(([key,label,placeholder]) => <label key={key} className="text-xs font-bold text-slate-700">{label}<input className={inputClass} value={draft[key]} placeholder={placeholder} onChange={e => change(key,e.target.value)} /><span className="mt-1 block font-normal text-slate-500">Separate entries with commas.</span></label>)}
-      {numberFields.map(([key,label,min,max]) => <label key={key} className="text-xs font-bold text-slate-700">{label}<input className={inputClass} type="number" min={min} max={max} step={1} placeholder="No preference" value={draft[key]} onChange={e => change(key,e.target.value)} /></label>)}
+    <div className="mt-5 flex items-center justify-between gap-3"><span className="text-xs font-bold text-slate-500">Question {step+1} of {questions.length}</span><div className="flex gap-1.5">{questions.map((q,i)=><button key={q} type="button" aria-label={q} aria-current={i===step?"step":undefined} disabled={saving} onClick={()=>setStep(i)} className={`h-2.5 w-2.5 rounded-full ${i===step?"bg-blue-700":"bg-slate-200"}`} />)}</div></div>
+    <fieldset disabled={!canEdit || saving} className="mt-4 min-h-[125px] space-y-3">
+      <legend className="text-base font-black text-slate-900">{questions[step]}</legend>
+      {step<3 ? listFields.filter((_,i)=>i===step).map(([key,label,placeholder])=><label key={key} className="block text-xs font-bold text-slate-700">{label}<input className={inputClass} value={draft[key]} placeholder={placeholder} onChange={e=>change(key,e.target.value)}/><span className="mt-1 block font-normal text-slate-500">Separate entries with commas, or leave blank.</span></label>) : <div className="grid gap-3 sm:grid-cols-2">{numberFields.filter((_,i)=>step===3?i<2:i===2).map(([key,label,min,max])=><label key={key} className="text-xs font-bold text-slate-700">{label}<input className={inputClass} type="number" min={min} max={max} step={1} placeholder="No preference" value={draft[key]} onChange={e=>change(key,e.target.value)}/></label>)}</div>}
     </fieldset>
     <div className="mt-4 flex flex-wrap items-center gap-3">
-      {canEdit ? <><button type="button" disabled={!dirty || saving} onClick={() => void save()} className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-black text-white disabled:opacity-40">{saving ? "Saving…" : "Save Preferences"}</button><button type="button" disabled={!dirty || saving} onClick={() => {setDraft(saved);setStatus("");}} className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold disabled:opacity-40">Reset</button></> : <p className="text-xs text-slate-500">Only dealership administrators can edit preferences.</p>}
+      <button type="button" disabled={step===0||saving} onClick={()=>setStep(s=>s-1)} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold disabled:opacity-40">Back</button>
+      {step<questions.length-1 && <button type="button" disabled={saving} onClick={()=>setStep(s=>s+1)} className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-black text-white">Next →</button>}
+      {canEdit ? <button type="button" disabled={!dirty || saving} onClick={()=>void save()} className={`rounded-xl px-4 py-2 text-sm font-black disabled:opacity-40 ${step===questions.length-1?"bg-blue-700 text-white":"text-blue-700"}`}>{saving?"Saving…":step===questions.length-1?"Save Profile":"Save & Finish"}</button>:<p className="text-xs text-slate-500">Only dealership administrators can edit preferences.</p>}
+      {canEdit && dirty && <button type="button" disabled={saving} onClick={()=>{setDraft(saved);setStatus("");}} className="text-xs font-bold text-slate-500">Reset changes</button>}
       {status && <p role="status" className="text-sm font-semibold text-slate-700">{status}</p>}
     </div>
   </section>;

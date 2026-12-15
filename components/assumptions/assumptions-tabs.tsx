@@ -202,7 +202,7 @@ export function AssumptionsTabs({
     <div>
       <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap gap-2">
-          {tabs.filter(tab=>visibleTabs.includes(tab.id)).map((tab) => (
+          {visibleTabs.length > 1 ? tabs.filter(tab=>visibleTabs.includes(tab.id)).map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -216,7 +216,7 @@ export function AssumptionsTabs({
             >
               {tab.label}
             </button>
-          ))}
+          )) : <span className="px-2 text-sm font-black text-slate-800">Default cost settings</span>}
         </div>
 
         <div className="flex items-center gap-2">

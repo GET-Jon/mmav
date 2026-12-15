@@ -3,12 +3,19 @@ export function MarketabilitySummary({marketability:m}:{marketability:Marketabil
   const historical=m.historicalTypicalDays!=null;
   const days=historical?m.historicalTypicalDays:m.activeMedian??m.broadActiveAverage;
   const label=historical?"Historical typical time to sell":m.activeMedian!=null?"Median active listing age":"Average active listing age";
-  return <section className="rounded-xl bg-slate-50 p-3 text-xs">
-    <div className="flex items-center justify-between"><p className="font-bold">Marketability</p><span className="rounded-full bg-slate-200 px-2 py-1 text-[10px] font-semibold">{historical?"Historical":days==null?"No timing evidence":"Active listings only"}</span></div>
-    <div className="mt-3 flex items-baseline gap-2"><strong className="text-2xl">{days==null?"—":days+" days"}</strong><span className="text-slate-500">{days==null?"Insufficient timing evidence":label}</span></div>
-    {days!=null&&<div className="mt-3" role="img" aria-label={label+": "+days+" days"}><div className="h-2 rounded-full bg-slate-200"><div className="h-2 rounded-full bg-slate-500" style={{width:Math.min(100,Math.max(0,days/120*100))+"%"}}/></div><div className="mt-1 flex justify-between text-[10px] text-slate-500">{[0,30,60,90,"120+"].map(d=><span key={d}>{d}</span>)}</div></div>}
-    {m.activeMedian!=null&&m.activeMedian>=75&&<details className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-amber-900"><summary className="cursor-pointer font-bold">⚠ Aged inventory signal ⓘ</summary><p className="mt-1">{m.activeMedian} days median active listing age across {m.activeCount} listings. This is not a prediction of time to sell.</p><p>{m.nextAction}</p></details>}
-    {!historical&&<p className="mt-2 font-semibold text-slate-600">Time to sell: insufficient evidence</p>}
-    <details className="mt-2 text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">Timing evidence ⓘ</summary><p className="mt-1">{m.caution}</p><p>{m.cohort} · {m.activeCount} active listings{m.historicalCount!=null?" · "+m.historicalCount+" historical listings":""}</p>{m.activeMedian!=null&&historical&&<p>Median active listing age: {m.activeMedian} days</p>}{m.nextAction&&<p>{m.nextAction}</p>}</details>
+  const scaleMax=Math.max(120,Math.ceil((days??0)*1.25/30)*30);
+  const position=Math.max(0,Math.min(100,(days??0)/scaleMax*100));
+  return <section className="rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-3 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-extrabold text-slate-600">Marketability</p><span className="text-[10px] font-bold text-slate-500">{historical?"Historical sales":days==null?"No timing evidence":"Active listings only"}</span></div>
+    {days!=null?<><p className="mt-2 font-semibold text-slate-600">{label}</p><div className="mt-2.5" role="img" aria-label={label+": "+days+" days"}>
+      <div className="mb-1 flex justify-between text-[9px] font-bold text-slate-500"><span>Fewer days</span><span>More days</span></div>
+      <div className="relative pb-1 pt-8"><div className="relative h-4 rounded-full bg-gradient-to-r from-emerald-400 via-amber-300 to-orange-400 shadow-inner">
+        <div className="absolute top-1/2 h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-blue-700 shadow-[0_4px_14px_rgba(37,99,235,0.35)]" style={{left:position+"%"}}/>
+        <div className="absolute -top-1 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-full bg-blue-700 px-2 py-1 text-[10px] font-black text-white shadow-md" style={{left:position+"%"}}>{Math.round(days)}d</div>
+      </div><div className="mt-2 flex justify-between text-[9px] font-bold text-slate-400"><span>0 days</span><span>{scaleMax}+ days</span></div></div>
+    </div></>:<p className="mt-3 font-semibold text-slate-500">Insufficient timing evidence</p>}
+    {!historical&&<p className="mt-2 text-[10px] font-semibold text-slate-500">Time to sell: insufficient evidence</p>}
+    {m.activeMedian!=null&&m.activeMedian>=75&&<p className="mt-2 text-[10px] font-bold text-amber-800">Aged inventory signal</p>}
+    <p className="mt-2 text-[10px] font-bold text-blue-700">Timing evidence →</p>
   </section>;
 }
