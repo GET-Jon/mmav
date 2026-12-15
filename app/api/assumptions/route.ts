@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     if (!body?.assumptions || typeof body.assumptions !== "object") return NextResponse.json({ error: "Missing assumptions object." }, { status: 400 });
     const existing = await loadCompanyAssumptions(admin, company.companyId, company.companySlug);
-    const normalized = normalizeAssumptions(body.assumptions);
+    const normalized = normalizeAssumptions({ ...body.assumptions, purchasingProfile: Object.prototype.hasOwnProperty.call(body.assumptions, "purchasingProfile") ? body.assumptions.purchasingProfile : existing.assumptions.purchasingProfile });
     const { data, error } = await admin.from("company_assumptions").upsert({
       company_id: company.companyId,
       assumptions: { ...normalized, dealSources: existing.raw?.dealSources, dealershipProfile: existing.profile },
