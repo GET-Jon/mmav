@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { PurchasingPreferencesEditor } from "@/components/settings/purchasing-preferences-editor";
 import { AssumptionsTabs } from "@/components/assumptions/assumptions-tabs";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { AppTopNav } from "@/components/navigation/app-top-nav";
@@ -203,10 +204,11 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
               <p className="mt-2 max-w-4xl text-sm font-semibold leading-6 text-slate-600">
                 These are the small number of business and market assumptions
                 that still directly affect the evaluator. Dealership
-                preferences, customer sweet spots, and buying philosophy belong
+                preferences can be configured below; broader buying philosophy belongs
                 in Insights → Teach Lot Logic.
               </p>
             </div>
+            <div className="mb-6"><PurchasingPreferencesEditor initial={companyContext.assumptions.purchasingProfile} canEdit={companyContext.company.role === "company_admin"} /></div>
             <div className="mb-6"><DealSourcesEditor embedded /></div>
             <AssumptionsTabs assumptions={companyContext.assumptions} />
           </section>
