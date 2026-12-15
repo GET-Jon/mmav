@@ -143,7 +143,7 @@ function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
       <div className="space-y-3 p-4 text-sm">
         {review ? <>
           <dl className="grid grid-cols-2 gap-3">
-            <div><dt className="text-xs text-slate-500">Expected max buy</dt><dd className="font-bold">{money(review.decision.expectedCeiling)}</dd></div>
+            <div><dt className="text-xs text-slate-500">Suggested max buy</dt><dd className="font-bold">{money(review.decision.expectedCeiling)}</dd></div>
             <div><dt className="text-xs text-slate-500">Conservative max buy</dt><dd className="font-bold">{money(review.decision.adverseCeiling)}</dd></div>
             <div><dt className="text-xs text-slate-500">Evidence confidence</dt><dd className="font-semibold">{review.decision.confidence}</dd></div>
             {review.economics && <div><dt className="text-xs text-slate-500">Deal economics</dt><dd className="font-semibold">{review.economics.supported===null?"—":review.economics.supported+"/100"} · {review.economics.evidence} pricing evidence</dd><dd className="text-xs text-slate-500">Expected: {review.economics.expected ?? "—"}/100 · Downside: {review.economics.downside ?? "—"}/100</dd></div>}

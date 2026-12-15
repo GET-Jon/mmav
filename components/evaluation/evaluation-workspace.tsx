@@ -11,6 +11,7 @@ import type { EngineInput } from "@/lib/decision-engine/v2";
 import { estimateMarket, type MarketInput, type MarketTrace } from "@/lib/decision-engine/market-v2";
 import { MIN_REVIEW_SEARCH_MARKETS, reviewSearchCoverage, pricingMarketScope } from "@/lib/decision-engine/search-coverage";
 import { EngineComparison } from "@/components/evaluation/engine-comparison";
+import { PurchasingPreferencesEditor } from "@/components/settings/purchasing-preferences-editor";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
 import { defaultDealSources, dealSourceForValue, type DealSourceProfile } from "@/lib/deal-source-profiles";
 import { PlanSelectionModal } from "@/components/billing/plan-selection-modal";
@@ -1174,6 +1175,9 @@ export function EvaluationWorkspace({
   const [vehicleThumbnailLoading, setVehicleThumbnailLoading] = useState(false);
   const [vehicleThumbnailError, setVehicleThumbnailError] = useState("");
   const [bidLogicOpen, setBidLogicOpen] = useState(false);
+  const [profitGoalsOpen, setProfitGoalsOpen] = useState(false);
+  const [purchasingProfileOpen, setPurchasingProfileOpen] = useState(false);
+  const [canEditPurchasingProfile, setCanEditPurchasingProfile] = useState(false);
   const [configurationDialogOpen,setConfigurationDialogOpen]=useState(false);
   const [completedConfigurationSearchScope,setCompletedConfigurationSearchScope]=useState<string|null>(initialSavedPayload?.completedConfigurationSearchScope ?? null);
   const [configurationSearchOutcome,setConfigurationSearchOutcome]=useState<"completed"|"unsupported"|null>(initialSavedPayload?.configurationSearchOutcome ?? null);
@@ -1316,6 +1320,7 @@ export function EvaluationWorkspace({
 
         if (!cancelled && data?.assumptions) {
           setActiveAssumptions(data.assumptions);
+          setCanEditPurchasingProfile(data.canEditPurchasingProfile === true);
           setNeedsDealershipZip(Boolean(data.needsDealershipZip));
           setDealershipProfile(data.dealershipProfile || { zip: "", websiteUrl: "" });
           setAssumptionsSource(data.source === "saved" ? "saved" : "default");
@@ -5646,6 +5651,9 @@ export function EvaluationWorkspace({
 
   const primaryDecision = primaryReview?.snapshot.decision;
   const primaryFit=primaryReview ? primaryReview.dealerFit : dealerFitResult;
+  const expectedScenario = primaryDecision?.scenarios.find(s=>s.name==="Expected");
+  const adverseScenario = primaryDecision?.scenarios.find(s=>s.name==="Adverse");
+  const dealerProfileConfigured = !!primaryFit && "status" in primaryFit && primaryFit.status !== "unconfigured";
   const rangeMoney=(n:number|null|undefined)=>n==null?"—":money(Math.round(n/100)*100);
   const searchCoverage = reviewSearchCoverage(marketCheckSearchMeta?.searchedZips,compExpansionMarketsRemaining,primaryMarket?.closeCount??0);
   const primaryMarketScope = primaryMarket ? pricingMarketScope(engineReviewMarket,primaryMarket).description : "";
@@ -7259,7 +7267,7 @@ export function EvaluationWorkspace({
                   Why Lot Logic Thinks This
                 </h2>
                 <p className="mt-1 max-w-3xl text-sm font-semibold leading-5 text-slate-500">
-                  Market evidence and deal economics drive the verdict. Dealer fit and market liquidity add dealership-specific context.
+                  The key reasons behind your buying recommendation.
                 </p>
               </div>
               <button
@@ -7273,16 +7281,16 @@ export function EvaluationWorkspace({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6">
-              {primaryDecision ? <div className="space-y-4 text-sm">
-                <p className="font-black">{primaryDecision.verdict} · Overall evidence: {primaryDecision.confidence}</p>
-                {primaryReview&&primaryReview.comparison.supportedScore!==null&&<div className="rounded-lg bg-slate-50 p-3"><h3 className="font-bold">Deal economics · {primaryReview.comparison.supportedScore}/100</h3><p className="text-xs text-slate-700">Expected: {primaryReview.comparison.policyScore}/100 · Downside: {primaryReview.comparison.downsideScore}/100 · Pricing evidence: {primaryReview.comparison.economicsEvidence}</p><p className="mt-1 text-xs text-slate-600">Strong pricing evidence uses the expected economics score; Medium blends expected and downside scores equally; Low or provisional uses the lower downside score. This is a conservative decision policy, not a sale probability or dealer-fit adjustment.</p></div>}
-                <p>{primaryEvidenceText}. {primaryMarketAdvice}</p><p>{coverageDisclosure}</p><div className="rounded-lg bg-slate-50 p-3"><h3 className="font-bold">Dealer Fit · {primaryFit?.label ?? "Dealer profile developing"}{primaryFit?.score != null ? ` · ${primaryFit.score}/100` : ""}</h3><p className="mt-1 text-xs text-slate-600">Declared dealership preferences only; independent of deal economics, market confidence and vehicle risk. Initial preference weights are not calibrated.</p>{primaryFit?.reasons.map(r=><p key={r} className="mt-1 text-xs text-emerald-700">✓ {r}</p>)}{primaryFit?.cautions.map(c=><p key={c} className="mt-1 text-xs text-amber-800">{c}</p>)}<Link href="/settings?tab=evaluator" className="mt-2 inline-block text-xs font-bold text-blue-700 hover:underline">Edit purchasing preferences →</Link></div>
-                <p>Marketability: {primaryReview?.marketability.caution}</p>
-                <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr>{["Scenario","Resale","Other costs","Profit","Required profit","Max buy"].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{primaryDecision.scenarios.map(sc=><tr key={sc.name} className="border-t">{[sc.name,primaryMoney(sc.resale),primaryMoney(sc.additionalCosts),primaryMoney(sc.profit),primaryMoney(sc.requiredProfit),primaryMoney(sc.maxBuy)].map((v,i)=><td className="p-2" key={i}>{v}</td>)}</tr>)}</tbody></table></div>
-                <p className="text-xs text-slate-500">Illustrative scenarios, not calibrated probabilities.</p>
-                <ul className="list-disc pl-5">{primaryDecision.reasons.map(a=><li key={a}>{a}</li>)}</ul>
-                <h3 className="font-bold">Next actions</h3><ul className="list-disc pl-5">{primaryDecision.nextActions.map(a=><li key={a}>{a}</li>)}</ul>
-                <details><summary>Assumptions</summary>{primaryDecision.assumptions.map(a=><p key={a}>{a}</p>)}</details>
+              {primaryDecision ? <div className="space-y-3 text-sm">
+                <p className="font-black">{primaryDecision.verdict}</p>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <section className="rounded-xl bg-slate-50 p-4"><h3 className="font-black">Deal Economics{primaryReview?.comparison.supportedScore!=null ? ` · ${primaryReview.comparison.supportedScore}/100` : ""}</h3><p className="mt-2">{expectedScenario?.profit!=null ? `Projected profit is ${money(expectedScenario.profit)}.` : "A supported profit estimate is not available."} {adverseScenario?.profit!=null && `Under less favorable conditions, profit could be ${money(adverseScenario.profit)}.`} {primaryDecision.adverseCeiling!=null && !primaryDecision.verdict.startsWith("Pass") && `A purchase at or below ${money(primaryDecision.adverseCeiling)} provides more downside protection.`}</p><button type="button" className="mt-2 text-xs font-bold text-blue-700" onClick={()=>{setWhyLotLogicOpen(false);setProfitGoalsOpen(true);}}>Profit goals →</button></section>
+                  <section className="rounded-xl bg-slate-50 p-4"><h3 className="font-black">Market Evidence · {primaryMarket?.confidence ?? "None"}</h3><p className="mt-2">{primaryMarketAdvice}</p><details className="mt-2 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700">View evidence</summary><p>{primaryEvidenceText}</p><p>{coverageDisclosure}</p></details></section>
+                  <section className="rounded-xl bg-slate-50 p-4"><h3 className="font-black">Dealer Fit · {primaryFit?.label ?? "Dealer profile developing"}{primaryFit?.score != null ? ` · ${primaryFit.score}/100` : ""}</h3><p className="mt-2">{primaryFit?.score==null ? "Tell us what you like to buy to personalize this score." : [...primaryFit.reasons,...primaryFit.cautions].slice(0,3).join("; ") || "Based on your purchasing preferences."}</p><button type="button" className="mt-2 text-xs font-bold text-blue-700" onClick={()=>{setWhyLotLogicOpen(false);setPurchasingProfileOpen(true);}}>Edit dealer profile →</button></section>
+                  <section className="rounded-xl bg-slate-50 p-4"><h3 className="font-black">Marketability</h3><p className="mt-2">{primaryReview?.marketability.caution}</p></section>
+                </div>
+                {primaryDecision.nextActions.length>0&&<section><h3 className="font-bold">What to do next</h3><ul className="mt-1 list-disc pl-5">{primaryDecision.nextActions.map(a=><li key={a}>{a}</li>)}</ul></section>}
+                <details className="rounded-xl border border-slate-200 p-3 text-xs"><summary className="cursor-pointer font-bold text-slate-600">Detailed calculations &amp; assumptions</summary><p className="mt-2">Expected economics: {primaryReview?.comparison.policyScore??"—"}/100 · Downside: {primaryReview?.comparison.downsideScore??"—"}/100</p><div className="overflow-x-auto"><table className="w-full text-left"><thead><tr>{["Scenario","Resale","Other costs","Profit","Required profit","Max buy"].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{primaryDecision.scenarios.map(sc=><tr key={sc.name} className="border-t">{[sc.name,primaryMoney(sc.resale),primaryMoney(sc.additionalCosts),primaryMoney(sc.profit),primaryMoney(sc.requiredProfit),primaryMoney(sc.maxBuy)].map((v,i)=><td key={i} className="p-2">{v}</td>)}</tr>)}</tbody></table></div><p>Illustrative scenarios, not predictions.</p>{primaryDecision.assumptions.map(a=><p key={a}>{a}</p>)}</details>
               </div> : <><div className="grid gap-5 lg:grid-cols-2">
                 <section className="rounded-2xl border border-slate-200 p-5">
                   <div className="text-[10px] font-black uppercase tracking-[0.1em] text-slate-400">
@@ -7517,6 +7525,8 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
+      {purchasingProfileOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setPurchasingProfileOpen(false)}><div role="dialog" aria-modal="true" aria-label="Dealer profile" className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-end"><button type="button" aria-label="Close dealer profile" onClick={()=>setPurchasingProfileOpen(false)} className="rounded-full px-3 py-1 text-slate-500">✕</button></div><PurchasingPreferencesEditor initial={activeAssumptions.purchasingProfile} canEdit={canEditPurchasingProfile} onSaved={profile=>{setActiveAssumptions(previous=>({...previous,purchasingProfile:profile}));setPurchasingProfileOpen(false);}} /></div></div>}
+      {profitGoalsOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setProfitGoalsOpen(false)}><div role="dialog" aria-modal="true" aria-label="Profit goals" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-between"><h2 className="text-xl font-black">Profit Goals</h2><button type="button" aria-label="Close profit goals" onClick={()=>setProfitGoalsOpen(false)}>✕</button></div><p className="mt-2 text-sm text-slate-600">Lot Logic targets at least {money(Math.max(2500,activeAssumptions.bidSettings.minimumTargetProfit))} in gross profit and increases the target with acquisition cost. Set a higher minimum for this deal if desired.</p><div className="mt-4 rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-500">Current suggested profit target</p><strong className="text-xl">{money(expectedScenario?.requiredProfit ?? valuation.desiredProfitTarget)}</strong></div><label className="mt-4 block text-sm font-bold">Your minimum profit for this deal ($)<input type="number" min={0} step={100} value={valuationInput.targetProfit} onChange={e=>updateEvaluationField("targetProfit",Math.max(0,Number(e.target.value)||0))} className="mt-1 w-full rounded-xl border border-slate-200 p-3" /></label><p className="mt-1 text-xs text-slate-500">Enter 0 to use the automatic target. Higher targets lower the suggested purchase limit.</p><button type="button" className="mt-4 w-full rounded-xl bg-slate-950 p-3 text-sm font-bold text-white" onClick={()=>setProfitGoalsOpen(false)}>Done</button></div></div>}
       {bidLogicOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 backdrop-blur-sm">
           <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -7680,17 +7690,13 @@ export function EvaluationWorkspace({
         />
 
         <div className="mx-auto w-[92vw] max-w-[1720px] px-2 py-4 sm:px-3 lg:px-4">
-          {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && costEditEvidenceAudit && (
-            <p role="status" className="mb-3 rounded-lg bg-slate-100 p-2 text-xs font-semibold text-slate-700">
-              Cost-edit diagnostic · {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}
-            </p>
-          )}
+          {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && costEditEvidenceAudit && <details className="mb-2 text-xs text-slate-500"><summary className="cursor-pointer">Development diagnostic</summary>Cost edit: {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}</details>}
           {draftPersistenceWarning && <p role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">{draftPersistenceWarning}</p>}
           {needsDealershipZip ? <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">Set your dealership ZIP code so Lot Logic can search your local market. <Link href="/settings?tab=organization" className="font-black underline">Set dealership ZIP →</Link></div> : null}
 
           {activeStage === "verdict" ? (
             <section className="grid gap-4 lg:grid-cols-3">
-              <article className="relative min-h-[142px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+              <article className="relative min-h-[108px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
                 <div className="flex items-start justify-between gap-3">
                   <div className="text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">Vehicle</div>
                   <button
@@ -7703,10 +7709,10 @@ export function EvaluationWorkspace({
                   </button>
                 </div>
                 <div className="mt-3 text-lg font-black leading-tight text-slate-950">{vehicleTitle}</div>
-                <div className="absolute bottom-4 left-5 rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Ready ✓</div>
+                <div className="mt-2 inline-block rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Ready ✓</div>
               </article>
 
-              <article className="relative min-h-[142px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+              <article className="relative min-h-[108px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
                 <div className="flex items-start justify-between gap-3">
                   <div className="text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">Condition</div>
                   <button
@@ -7724,10 +7730,10 @@ export function EvaluationWorkspace({
                       ? "Condition unknown"
                       : "No material issues"} · {money(displayedReconReserve)}
                 </div>
-                <div className="absolute bottom-4 left-5 rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Ready ✓</div>
+                <div className="mt-2 inline-block rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-black text-emerald-700">Ready ✓</div>
               </article>
 
-              <article className="relative min-h-[142px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+              <article className="relative min-h-[108px] rounded-[20px] border border-emerald-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
                 <div className="flex items-start justify-between gap-3">
                   <div className="text-[10px] font-black uppercase tracking-[0.12em] text-slate-400">Market</div>
                   <button
@@ -7739,9 +7745,9 @@ export function EvaluationWorkspace({
                   </button>
                 </div>
                 <div className="mt-3 text-lg font-black text-slate-950">
-                  {primaryMarket ? primaryEvidenceText : `${compSummary.includedCount} relevant comparisons · ${compSummary.confidence === "High" ? "Strong price evidence" : compSummary.confidence === "Medium" ? "Moderate price evidence" : "Price review recommended"}`}
+                  {primaryMarket ? primaryMarket.confidence==="High"?"Strong pricing evidence":primaryMarket.confidence==="Medium"?"Moderate pricing evidence":primaryMarket.confidence==="Low"?"Limited pricing evidence":"Insufficient pricing evidence" : `${compSummary.includedCount} relevant comparisons`}
                 </div>
-                <div className={`absolute bottom-4 left-5 rounded-full px-3 py-1 text-[10px] font-black ${(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-700"}`}>{(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "Insufficient evidence" : "Ready ✓"}</div>
+                <div className={`mt-2 inline-block rounded-full px-3 py-1 text-[10px] font-black ${(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-700"}`}>{(primaryMarket?.count ?? compSummary.includedCount) === 0 ? "Insufficient evidence" : "Ready ✓"}</div>
               </article>
             </section>
           ) : (
@@ -8689,9 +8695,9 @@ export function EvaluationWorkspace({
                 <article className={`flex h-full flex-col rounded-[20px] border p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)] ${primaryDecision ? primaryBannerTone : decisionBannerTone}`}>
                   <div className="flex items-start justify-between gap-3">
                     <h2 className="text-base font-black text-slate-950">Lot Logic Verdict</h2>
-                    <button type="button" onClick={()=>setWhyLotLogicOpen(true)} className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict : <>{lotLogicIcon}{lotLogicLabel}</>} ⓘ</button>
+                    <button type="button" onClick={()=>setWhyLotLogicOpen(true)} className={`rounded-full px-2.5 py-1 text-[10px] font-black ${primaryDecision ? primaryVerdictTone : decisionBadgeTone}`}>{primaryDecision ? primaryDecision.verdict.split(" — ")[0] : <>{lotLogicIcon}{lotLogicLabel}</>} ⓘ</button>
                   </div>
-                  {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && costEditEvidenceAudit && <p className="mt-2 text-[10px] font-semibold text-slate-600">Cost edit: {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}</p>}
+                  
                   <div className="mt-4 grid gap-2 border-t border-current/10 pt-4 text-center sm:grid-cols-3 sm:gap-3">
                     <button
                       type="button"
@@ -8719,14 +8725,14 @@ export function EvaluationWorkspace({
                     <div className="rounded-xl bg-white/45 px-3 py-3 sm:bg-transparent sm:px-0 sm:py-0">
                       <VerdictMetricIcon kind="profit"/><div className="text-[9px] font-black uppercase tracking-[0.04em] text-slate-500">Estimated Profit</div>
                       <div className={`mt-1.5 whitespace-nowrap text-[22px] font-black leading-none tracking-[-0.035em] sm:mt-2 sm:text-[25px] ${(primaryReview ? primaryReview.snapshot.profit ?? 0 : valuation.expectedGrossProfit) >= 0 ? "text-emerald-700" : "text-red-700"}`}>{primaryReview ? primaryMoney(primaryReview.snapshot.profit) : hasAcquisitionPrice && compSummary.includedCount > 0 ? money(valuation.expectedGrossProfit) : "—"}</div>
+                      <button type="button" onClick={()=>setProfitGoalsOpen(true)} className="mt-1 text-[10px] font-black text-blue-700 hover:underline">Profit Goals</button>
                     </div>
                   </div>
                   {primaryDecision ? <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5">
-                    <div className="flex flex-wrap gap-2">{[primaryMarket?.confidence+" confidence",`${primaryMarket?.closeCount??0} close · ${(primaryMarket?.count??0)-(primaryMarket?.closeCount??0)} related`,`Price variability: ${primaryMarket?.diagnostics?.variability??"Unknown"}`].map(label=><button key={label} type="button" onClick={()=>setWhyLotLogicOpen(true)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-blue-50">{label} ⓘ</button>)}</div>
-                    <details className="mt-2"><summary className="cursor-pointer font-semibold text-blue-700">Valuation range & evidence</summary><p>{primaryEvidenceText}. {primaryMarketAdvice}</p><p>{coverageDisclosure}</p><p>Planning resale range: <strong>{rangeMoney(primaryDecision.scenarios[2]?.resale)}–{rangeMoney(primaryDecision.scenarios[0]?.resale)}</strong></p></details>
-                    <div className="mt-2 grid grid-cols-2 gap-2"><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Expected max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.expectedCeiling)}</strong></div><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Conservative max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.adverseCeiling)}</strong></div></div>
-                    <details className="mt-2"><summary className="cursor-pointer font-bold text-blue-700">Profit scenarios ⓘ</summary><div className="mt-1 space-y-1">{primaryDecision.scenarios.map(s=><div key={s.name} className="flex justify-between gap-2"><span>{s.name} · resale {primaryMoney(s.resale)} · costs {primaryMoney(s.additionalCosts)}</span><strong>{primaryMoney(s.profit)}</strong></div>)}</div></details>
-                    <p className="mt-2 font-semibold">{primaryDecision.nextActions[0]}</p>{primaryFit?.score != null && primaryFit.score<55 && <details className="mt-1 text-slate-600"><summary className="cursor-pointer">Dealer fit: {primaryFit.label}</summary>{primaryFit.cautions[0] || primaryFit.reasons[0] || "Check this vehicle against your inventory strategy."}</details>}
+                    <div className="grid grid-cols-2 gap-2"><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Suggested max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.expectedCeiling)}</strong></div><div className="rounded-lg bg-white/80 p-2"><p className="text-[10px] font-bold text-slate-500">Conservative max buy</p><strong className="text-lg">{primaryMoney(primaryDecision.adverseCeiling)}</strong></div></div>
+                    {primaryDecision.nextActions[0] && <p className="mt-3 font-semibold">{primaryDecision.nextActions[0].split(". In the adverse scenario")[0]}</p>}
+                    {primaryMarket && ["Low","None"].includes(primaryMarket.confidence) && <p className="mt-2 font-semibold text-amber-800">⚠ {primaryMarket.confidence==="None"?"Insufficient pricing evidence":"Limited pricing evidence"}</p>}
+                    <details className="mt-3"><summary className="cursor-pointer font-semibold text-blue-700">Valuation range &amp; evidence</summary><div className="mt-2 flex flex-wrap gap-2">{[primaryMarket?.confidence+" confidence",`${primaryMarket?.closeCount??0} close · ${(primaryMarket?.count??0)-(primaryMarket?.closeCount??0)} related`,`Price variability: ${primaryMarket?.diagnostics?.variability??"Unknown"}`].map(label=><button key={label} type="button" onClick={()=>setWhyLotLogicOpen(true)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-blue-50">{label} ⓘ</button>)}</div><p className="mt-2">Planning resale range: <strong>{rangeMoney(primaryDecision.scenarios[2]?.resale)}–{rangeMoney(primaryDecision.scenarios[0]?.resale)}</strong></p><p>{primaryMarketAdvice}</p><p>{coverageDisclosure}</p></details>
                   </div> : provisionalFallbackPricing && hasEvaluationData ? (
                     <div role="note" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs font-semibold leading-5 text-amber-900">
                       <span className="font-black">Market pricing needs verification.</span>{" "}
@@ -8756,15 +8762,15 @@ export function EvaluationWorkspace({
                     >
                       {saveLoading ? "Saving..." : savedEvaluationId ? "Update Pipeline" : "Save to Pipeline"}
                     </button>
-                    <button type="button" onClick={() => setWhyLotLogicOpen(true)} className="mx-auto mt-3 block text-xs font-extrabold text-blue-700 hover:text-blue-900">Why Lot Logic thinks this →</button>
+                    <button type="button" onClick={() => setWhyLotLogicOpen(true)} className="mx-auto mt-3 block text-xs font-extrabold text-blue-700 hover:text-blue-900">View Decision Details →</button>
                   </div>
                 </article>
 
                 <article className="flex h-full flex-col rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.05),0_14px_34px_rgba(15,23,42,0.035)]">
                   <h2 className="text-base font-black text-slate-950">Deal Snapshot</h2>
                   <div className="mt-4 grid grid-cols-2 items-start gap-4">
-                    <button type="button" aria-label="View evidence-aware Deal Economics details" title="Expected economics with downside protection when resale evidence is limited; separate from dealer fit" onClick={() => setWhyLotLogicOpen(true)} className="flex min-w-0 flex-col items-center justify-start self-start rounded-xl text-center transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label={primaryReview ? "Deal Economics" : "Projected Deal Economics"} score={primaryReview ? primaryReview.comparison.supportedScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.supportedScore === null : !hasEvaluationData || needsCompSearch} />{primaryReview&&primaryReview.comparison.supportedScore!==null&&["Low","None"].includes(primaryReview.comparison.economicsEvidence)&&<span className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900" title="Limited market evidence supports the projected resale assumption">⚠ Downside-based · provisional</span>}{primaryReview&&primaryReview.comparison.economicsEvidence==="Medium"&&<span className="mt-1 block text-[10px] text-slate-600">Downside-adjusted</span>}{primaryReview&&primaryReview.comparison.policyScore!==null&&<span className="block mt-1 text-[10px] text-slate-600">Expected: {primaryReview.comparison.policyScore}/100</span>}</button>
-                    <button type="button" aria-label="View Dealer Fit decision details" onClick={() => setWhyLotLogicOpen(true)} className="flex min-w-0 flex-col items-center justify-start self-start rounded-xl text-center transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Dealer Fit" score={primaryReview ? primaryFit?.score ?? 0 : dealerFitScoreDisplay} tone="blue" isEmpty={!hasEvaluationData || (!!primaryReview && primaryFit?.score == null)} />{primaryReview && primaryFit?.score == null && <span className="mt-1 text-[10px] text-slate-600">{primaryFit?.label ?? "Dealer profile developing"}</span>}</button>
+                    <button type="button" aria-label="View Deal Economics details" onClick={() => setWhyLotLogicOpen(true)} className="flex min-w-0 flex-col items-center justify-start self-start rounded-xl text-center hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label={primaryReview ? "Deal Economics" : "Projected Deal Economics"} score={primaryReview ? primaryReview.comparison.supportedScore ?? 0 : profitabilityScoreDisplay} tone="green" isEmpty={primaryReview ? primaryReview.comparison.supportedScore === null : !hasEvaluationData || needsCompSearch} />{primaryReview&&primaryReview.comparison.supportedScore!==null&&primaryReview.comparison.economicsEvidence!=="High"&&<span className="mt-1 text-[10px] font-semibold text-amber-800">Conservative score</span>}</button>
+                    <button type="button" aria-label="Edit dealer profile" onClick={() => setPurchasingProfileOpen(true)} className="flex min-w-0 flex-col items-center justify-start self-start rounded-xl text-center hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600"><ScoreRing label="Dealer Fit" score={primaryReview ? primaryFit?.score ?? 0 : dealerFitScoreDisplay} tone="blue" isEmpty={!hasEvaluationData || (!!primaryReview && primaryFit?.score == null)} /><span className="mt-1 text-[11px] font-bold text-blue-700 underline">{dealerProfileConfigured ? "Edit dealer profile" : "Dealer profile developing"}</span></button>
                   </div>
                   <button type="button" aria-label="View Current Market Age decision details" onClick={() => setWhyLotLogicOpen(true)} className="mt-4 w-full border-t border-slate-100 pt-4 text-left transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-blue-600">
                     {primaryReview ? <MarketabilitySummary marketability={primaryReview.marketability}/> : <MarketLiquidityVisual soldLow={liquiditySoldLow} soldHigh={liquiditySoldHigh} soldMedian={liquiditySoldMedian} activeDays={liquidityActiveDays} label={liquidityLabel} confidence={liquidityConfidence} sampleSize={liquiditySampleSize} />}
@@ -8773,7 +8779,7 @@ export function EvaluationWorkspace({
               </section>
 
               {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
-                <EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
+                <details className="mt-4 text-xs text-slate-500"><summary className="cursor-pointer">Development comparison &amp; benchmark export</summary><EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
                   marketInput={engineReviewMarket}
                   timing={engineReviewTiming}
                   clarificationContext={engineReviewContext}
@@ -8789,7 +8795,7 @@ export function EvaluationWorkspace({
                   primaryCount={compSummary.primaryCompCount ?? 0}
                   activeAge={liquidityActiveDays || null}
                   soldMedian={liquiditySoldMedian || null}
-                  input={engineReviewInput} />
+                  input={engineReviewInput} /></details>
               )}
               <section ref={compSectionRef} className={`mt-4 scroll-mt-4 transition-all delay-100 duration-300 ease-out ${
                 verdictEntered ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0"

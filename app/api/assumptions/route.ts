@@ -12,7 +12,7 @@ export async function GET() {
     const admin = createSupabaseAdminClient();
     const company = await getCurrentCompanyForUser(admin, user.id);
     const result = await loadCompanyAssumptions(admin, company.companyId, company.companySlug);
-    return NextResponse.json({ assumptions: result.assumptions, source: result.source, dealershipProfile: result.profile, needsDealershipZip: company.companySlug !== "mindful-motor-co" && !result.profile.zip }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ assumptions: result.assumptions, source: result.source, canEditPurchasingProfile: company.role === "company_admin", dealershipProfile: result.profile, needsDealershipZip: company.companySlug !== "mindful-motor-co" && !result.profile.zip }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Could not load dealership settings." }, { status: 500 });
   }

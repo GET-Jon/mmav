@@ -24,6 +24,8 @@ export const dynamic = "force-dynamic";
 type SettingsTab =
   | "account"
   | "evaluator"
+  | "costs"
+  | "advanced"
   | "api"
   | "organization"
   | "billing"
@@ -65,6 +67,8 @@ function normalizeTab(value: string | string[] | undefined): SettingsTab {
   if (
     raw === "account" ||
     raw === "evaluator" ||
+    raw === "costs" ||
+    raw === "advanced" ||
     raw === "api" ||
     raw === "organization" ||
     raw === "billing" ||
@@ -169,15 +173,14 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
         ) : null}
 
         <div className="mb-5 flex flex-wrap gap-2">
-          <Link href="/settings?tab=account" className={tabClass(activeTab === "account")}>Account</Link>
-          <Link href="/settings?tab=evaluator" className={tabClass(activeTab === "evaluator")}>Evaluator Settings</Link>
-          <Link href="/settings?tab=api" className={tabClass(activeTab === "api")}>API Usage</Link>
-          <Link href="/settings?tab=organization" className={tabClass(activeTab === "organization")}>Organization & Team</Link>
-          <Link href="/settings?tab=billing" className={tabClass(activeTab === "billing")}>Billing</Link>
-          <Link href="/settings?tab=intelligence" className={tabClass(activeTab === "intelligence")}>Lot Logic Intelligence</Link>
+          <Link href="/settings?tab=organization" className={tabClass(activeTab === "organization")}>My Dealership</Link>
+          <Link href="/settings?tab=evaluator" className={tabClass(activeTab === "evaluator")}>Buying Preferences</Link>
+          <Link href="/settings?tab=costs" className={tabClass(activeTab === "costs")}>Deal Costs</Link>
+          <Link href="/settings?tab=account" className={tabClass(activeTab === "account" || activeTab === "billing")}>Account &amp; Billing</Link>
+          <Link href="/settings?tab=advanced" className={tabClass(["advanced","api","intelligence"].includes(activeTab))}>Advanced</Link>
         </div>
 
-        {activeTab === "account" ? (
+        {(activeTab === "account" || activeTab === "billing") ? (
           <AccountSettingsCard
             initialName={
               typeof user.user_metadata?.full_name === "string"
@@ -194,26 +197,13 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
 
         {activeTab === "evaluator" && companyContext ? (
           <section>
-            <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="text-[10px] font-black uppercase tracking-[0.14em] text-blue-700">
-                Evaluator Settings
-              </div>
-              <h2 className="mt-1 text-xl font-black text-slate-950">
-                How Lot Logic underwrites a deal
-              </h2>
-              <p className="mt-2 max-w-4xl text-sm font-semibold leading-6 text-slate-600">
-                These are the small number of business and market assumptions
-                that still directly affect the evaluator. Dealership
-                preferences can be configured below; broader buying philosophy belongs
-                in Insights → Teach Lot Logic.
-              </p>
-            </div>
-            <div className="mb-6"><PurchasingPreferencesEditor initial={companyContext.assumptions.purchasingProfile} canEdit={companyContext.company.role === "company_admin"} /></div>
-            <div className="mb-6"><DealSourcesEditor embedded /></div>
-            <AssumptionsTabs assumptions={companyContext.assumptions} />
+            <PurchasingPreferencesEditor initial={companyContext.assumptions.purchasingProfile} canEdit={companyContext.company.role === "company_admin"} />
           </section>
         ) : null}
 
+        {activeTab === "costs" && companyContext ? <section className="space-y-5"><DealSourcesEditor embedded /><AssumptionsTabs key="costs" assumptions={companyContext.assumptions} visibleTabs={["strategy"]} /></section> : null}
+        {["advanced","api","intelligence"].includes(activeTab) && <div className="mb-5 flex flex-wrap gap-3"><Link href="/settings?tab=advanced" className={tabClass(activeTab==="advanced")}>Market &amp; Guardrails</Link><Link href="/settings?tab=api" className={tabClass(activeTab==="api")}>API Usage</Link><Link href="/settings?tab=intelligence" className={tabClass(activeTab==="intelligence")}>Lot Logic Intelligence</Link></div>}
+        {activeTab === "advanced" && companyContext ? <AssumptionsTabs key="advanced" assumptions={companyContext.assumptions} visibleTabs={["market","advanced"]} /> : null}
         {activeTab === "api" ? <MarketCheckApiSettingsCard /> : null}
 
         {activeTab === "organization" && companyContext ? (
@@ -325,7 +315,7 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
           </div>
         ) : null}
 
-        {activeTab === "billing" ? <BillingSettingsCard /> : null}
+        {(activeTab === "account" || activeTab === "billing") ? <div className="mt-5"><BillingSettingsCard /></div> : null}
 
         {activeTab === "intelligence" && companyContext ? (
           <>

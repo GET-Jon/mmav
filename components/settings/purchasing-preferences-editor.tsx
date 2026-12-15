@@ -22,7 +22,7 @@ function fields(profile?: DealerPurchasingProfile) {
     maxMileage: String(profile?.maxMileage ?? ""),
   };
 }
-export function PurchasingPreferencesEditor({ initial, canEdit }: { initial?: DealerPurchasingProfile; canEdit: boolean }) {
+export function PurchasingPreferencesEditor({ initial, canEdit, onSaved }: { initial?: DealerPurchasingProfile; canEdit: boolean; onSaved?: (profile: DealerPurchasingProfile) => void }) {
   const [draft, setDraft] = useState(() => fields(initial));
   const [saved, setSaved] = useState(() => fields(initial));
   const [saving, setSaving] = useState(false);
@@ -48,14 +48,14 @@ export function PurchasingPreferencesEditor({ initial, canEdit }: { initial?: De
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not save preferences.");
       const next = fields(data.purchasingProfile);
-      setDraft(next); setSaved(next); setStatus("Purchasing preferences saved.");
+      setDraft(next); setSaved(next); setStatus("Purchasing preferences saved."); onSaved?.(data.purchasingProfile);
     } catch (e) { setStatus(e instanceof Error ? e.message : "Could not save preferences."); }
     finally { setSaving(false); }
   }
   const inputClass = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:bg-slate-50";
   return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-    <h2 className="text-xl font-black text-slate-950">Purchasing Preferences</h2>
-    <p className="mt-1 text-sm text-slate-600">Optional preferences for Dealer Fit. They are not buying restrictions and do not change market valuation or projected profit.</p>
+    <h2 className="text-xl font-black text-slate-950">What do you typically like to buy?</h2>
+    <p className="mt-1 text-sm text-slate-600">Answer any of these questions to personalize Dealer Fit. Leave any field blank if you have no preference.</p>
     <fieldset disabled={!canEdit || saving} className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {listFields.map(([key,label,placeholder]) => <label key={key} className="text-xs font-bold text-slate-700">{label}<input className={inputClass} value={draft[key]} placeholder={placeholder} onChange={e => change(key,e.target.value)} /><span className="mt-1 block font-normal text-slate-500">Separate entries with commas.</span></label>)}
       {numberFields.map(([key,label,min,max]) => <label key={key} className="text-xs font-bold text-slate-700">{label}<input className={inputClass} type="number" min={min} max={max} step={1} placeholder="No preference" value={draft[key]} onChange={e => change(key,e.target.value)} /></label>)}
