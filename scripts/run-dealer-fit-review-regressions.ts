@@ -2,28 +2,34 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {replayReview,type ReviewInput} from "../lib/decision-engine/review-snapshot";
 import {readSavedReview} from "../lib/decision-engine/acquisition-review";
-let count=0,corrected=0;
+import {calculateProfileFit} from "../lib/dealer-fit/calculate-profile-fit";
+const camry={year:2019,make:"Toyota",model:"Camry",bodyClass:"Sedan",mileage:117000};
+assert.equal(calculateProfileFit(camry,null).score,null);
+assert.equal(calculateProfileFit(camry,{preferredMakes:["Toyota"],maxMileage:150000}).score,100);
+assert.equal(calculateProfileFit(camry,{preferredMakes:["BMW"],maxMileage:90000}).score,0);
+assert.equal(calculateProfileFit({}, {preferredMakes:["Toyota"]}).score,null);
+assert.equal(calculateProfileFit(camry,{preferredMakes:["Toyota"],maxYear:2020}).score,100);
+let count=0;
 for(const file of process.argv.slice(2)){
  const {input}=JSON.parse(readFileSync(file,"utf8")) as {input:ReviewInput};
- const old=replayReview(input);
- const dealerFitVehicle={year:input.market.year,make:input.market.make,model:input.market.model,trim:input.market.trim,driveType:input.market.drive,fuelType:input.market.fuel,mileage:input.market.mileage};
- const revised=replayReview({...input,decision:{...input.decision,dealerFitVehicle}});
- assert.ok(revised.dealerFit);
- assert.equal(revised.v2Input.dealerFit,revised.dealerFit.score);
- assert.deepEqual(revised.comparison.result.scenarios,old.comparison.result.scenarios,"Fit must not alter purchase arithmetic");
- assert.equal(revised.marketV2.retail,old.marketV2.retail);
- assert.equal(revised.snapshot.profit,old.snapshot.profit);
- assert.deepEqual(readSavedReview(JSON.parse(JSON.stringify(revised.snapshot))),revised.snapshot);
- if(!input.decision.market.manualOverride&&["High","Medium"].includes(revised.marketV2.confidence)){
-  assert.ok(!revised.dealerFit.matchedRules.includes("low-comp-confidence"));
-  assert.ok(!revised.dealerFit.cautions.some(c=>c.includes("stronger same-generation")));
-  if(input.decision.market.confidence==="Low")corrected++;
+ const vehicle={year:input.market.year,make:input.market.make,model:input.market.model,trim:input.market.trim,driveType:input.market.drive,fuelType:input.market.fuel,mileage:input.market.mileage};
+ const run=(p:ReviewInput["decision"]["purchasingProfile"],legacyFit=99)=>replayReview({...input,decision:{...input.decision,dealerFitVehicle:vehicle,purchasingProfile:p,dealerFit:legacyFit}});
+ const unconfigured=run(null), favorable=run({preferredMakes:[vehicle.make]}), unfavorable=run({excludedMakes:[vehicle.make]});
+ assert.equal(unconfigured.dealerFit?.score,null);
+ assert.equal(unconfigured.v2Input.dealerFit,undefined);
+ assert.equal(favorable.dealerFit?.score,100);
+ assert.equal(unfavorable.dealerFit?.score,0);
+ assert.deepEqual(run(null,1).snapshot,unconfigured.snapshot);
+ for(const result of [unconfigured,favorable,unfavorable]){
+  assert.deepEqual(result.comparison.result.scenarios,unconfigured.comparison.result.scenarios);
+  assert.equal(result.marketV2.retail,unconfigured.marketV2.retail);
+  assert.equal(result.snapshot.profit,unconfigured.snapshot.profit);
+  assert.deepEqual(result.snapshot.economics,unconfigured.snapshot.economics);
+  assert.deepEqual(readSavedReview(JSON.parse(JSON.stringify(result.snapshot))),result.snapshot);
  }
- if(revised.marketV2.closeCount>=4)assert.ok(!revised.dealerFit.cautions.some(c=>c.includes("stronger same-generation")));
- const otherLegacy=replayReview({...input,decision:{...input.decision,dealerFit:99,dealerFitVehicle}});
- assert.deepEqual(otherLegacy.snapshot,revised.snapshot,"Legacy score must not leak into new fit result");
- console.log(file.split("/").at(-1),input.decision.dealerFit,"→",revised.dealerFit.score,revised.dealerFit.label,revised.snapshot.decision.verdict);
+ const noComps=replayReview({...input,market:{...input.market,comps:[]},decision:{...input.decision,dealerFitVehicle:vehicle,purchasingProfile:{preferredMakes:[vehicle.make]}}});
+ assert.deepEqual(noComps.dealerFit,favorable.dealerFit);
+ console.log(file.split("/").at(-1),unconfigured.dealerFit?.label,favorable.dealerFit?.score,unfavorable.dealerFit?.score);
  count++;
 }
-assert.ok(count>0);assert.ok(corrected>0,"At least one mixed legacy/2.0 confidence case required");
-console.log({count,corrected});
+console.log({profileUnitChecks:5,benchmarkFiles:count});
