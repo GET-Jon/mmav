@@ -13,8 +13,10 @@ let count=0;
 for(const file of process.argv.slice(2)){
  const {input}=JSON.parse(readFileSync(file,"utf8")) as {input:ReviewInput};
  const vehicle={year:input.market.year,make:input.market.make,model:input.market.model,trim:input.market.trim,driveType:input.market.drive,fuelType:input.market.fuel,mileage:input.market.mileage};
+ const make = vehicle.make;
+ assert.ok(typeof make === "string" && make.trim(), "Benchmark must identify the manufacturer");
  const run=(p:ReviewInput["decision"]["purchasingProfile"],legacyFit=99)=>replayReview({...input,decision:{...input.decision,dealerFitVehicle:vehicle,purchasingProfile:p,dealerFit:legacyFit}});
- const unconfigured=run(null), favorable=run({preferredMakes:[vehicle.make]}), unfavorable=run({excludedMakes:[vehicle.make]});
+ const unconfigured=run(null), favorable=run({preferredMakes:[make]}), unfavorable=run({excludedMakes:[make]});
  assert.equal(unconfigured.dealerFit?.score,null);
  assert.equal(unconfigured.v2Input.dealerFit,undefined);
  assert.equal(favorable.dealerFit?.score,100);
@@ -27,7 +29,7 @@ for(const file of process.argv.slice(2)){
   assert.deepEqual(result.snapshot.economics,unconfigured.snapshot.economics);
   assert.deepEqual(readSavedReview(JSON.parse(JSON.stringify(result.snapshot))),result.snapshot);
  }
- const noComps=replayReview({...input,market:{...input.market,comps:[]},decision:{...input.decision,dealerFitVehicle:vehicle,purchasingProfile:{preferredMakes:[vehicle.make]}}});
+ const noComps=replayReview({...input,market:{...input.market,comps:[]},decision:{...input.decision,dealerFitVehicle:vehicle,purchasingProfile:{preferredMakes:[make]}}});
  assert.deepEqual(noComps.dealerFit,favorable.dealerFit);
  console.log(file.split("/").at(-1),unconfigured.dealerFit?.label,favorable.dealerFit?.score,unfavorable.dealerFit?.score);
  count++;
