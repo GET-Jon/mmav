@@ -9,6 +9,8 @@ assert.equal(calculateProfileFit(camry,{preferredMakes:["Toyota"],maxMileage:150
 assert.equal(calculateProfileFit(camry,{preferredMakes:["BMW"],maxMileage:90000}).score,0);
 assert.equal(calculateProfileFit({}, {preferredMakes:["Toyota"]}).score,null);
 assert.equal(calculateProfileFit(camry,{preferredMakes:["Toyota"],maxYear:2020}).score,100);
+assert.equal(calculateProfileFit({make:"BMW",year:2013},{preferredMakes:["BMW"],excludedMakes:["Nissan"],minYear:2015}).score,89);
+assert.equal(calculateProfileFit({make:"BMW",year:2013},{preferredMakes:["BMW"],minYear:2015}).score,83);
 let count=0;
 for(const file of process.argv.slice(2)){
  const {input}=JSON.parse(readFileSync(file,"utf8")) as {input:ReviewInput};
@@ -34,4 +36,4 @@ for(const file of process.argv.slice(2)){
  console.log(file.split("/").at(-1),unconfigured.dealerFit?.label,favorable.dealerFit?.score,unfavorable.dealerFit?.score);
  count++;
 }
-console.log({profileUnitChecks:5,benchmarkFiles:count});
+console.log({profileUnitChecks:7,benchmarkFiles:count});
