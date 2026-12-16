@@ -16,6 +16,6 @@ export function MarketabilitySummary({marketability:m}:{marketability:Marketabil
     </div></>:<p className="mt-3 font-semibold text-slate-500">Insufficient timing evidence</p>}
     {!historical&&<p className="mt-2 text-[10px] font-semibold text-slate-500">Time to sell: insufficient evidence</p>}
     {m.activeMedian!=null&&m.activeMedian>=75&&<p className="mt-2 text-[10px] font-bold text-amber-800">Aged inventory signal</p>}
-    <p className="mt-2 text-[10px] font-bold text-blue-700">Timing evidence →</p>
+    <p className="mt-2 text-[10px] font-bold text-blue-700">Timing evidence{m.activeMedian!=null?` · ${m.activeCount} listings`:historical&&m.historicalCount!=null?` · ${m.historicalCount} sales`:""} →</p>
   </section>;
 }
