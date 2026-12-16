@@ -5,14 +5,14 @@ import { compareConfirmedPickupConfiguration, type ConfirmedConfiguration } from
 import type { MarketComp } from "../../types/comps";
 import type { Assumptions } from "../../types/assumptions";
 import { calculateMileageAdjustment } from "../comps";
-import { canonicalDrivetrain, resolvePowertrain, corePowertrainTrim, electrifiedPowertrain, compareDrivetrain } from "../marketcheck/vehicle-identity";
+import { canonicalBodyClass, canonicalDrivetrain, resolvePowertrain, corePowertrainTrim, electrifiedPowertrain, compareDrivetrain } from "../marketcheck/vehicle-identity";
 import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
 import { compareDerivativeTrim, resolveListingTrim, resolvePricingConfiguration, genericProviderTrim, recoverGenericConfiguration } from "./configuration-resolution";
 import { observedTrimCohorts } from "./observed-trim-cohorts";
 import type { EngineInput, Evidence } from "./v2";
 
-export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; cylinders?:number|null; confirmedConfiguration?:ConfirmedConfiguration; assumptions: Assumptions };
+export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; cylinders?:number|null; bodyClass?:string|null; confirmedConfiguration?:ConfirmedConfiguration; assumptions: Assumptions };
 type Peer = { id:string; label:string; resolvedTrim?:string; sameConfiguration?:boolean; derivativeRelevance?:number; price:number; weight:number; close:boolean; uncertain:boolean; yearGap:number; notes:string[]; adjustments:ObservedAdjustment[]; classification:"Direct"|"Market-adjusted"|"Directional" };
 export type MarketVariability = "Insufficient" | "Low" | "Moderate" | "High";
 export type EvidenceDiagnostics = { closeEffectiveCount:number; closeWeightShare:number; closeCentralSpread:number|null; closeFullSpread:number|null; broadCentralSpread:number; broadFullSpread:number; medianDivergence:number|null; variability:MarketVariability; minimumResaleStress:number };
@@ -33,6 +33,35 @@ function quantile(peers:Peer[],q:number) {
   return sorted.at(-1)?.price??0;
 }
 export type MarketTrace = { id:string; stage:string; reasons:string[]; normalized?: { targetFuel:string|null; fuel:string|null; targetDrive:string|null; drive:string|null; targetTrim:string; trim:string }; };
+/** Generic provider labels are not proof of body equivalence. URL tokens are
+ * listing evidence, not VIN verification. Contradictory explicit evidence is rejected. */
+export function bodyEvidence(subject: string|null|undefined, c: MarketComp) {
+  const d=c.marketCheckDetails;
+  const classify=(value:unknown)=>canonicalBodyClass({year:c.year,make:"",model:"",bodyType:String(value??"")});
+  const target=classify(subject);
+  const reported=classify(d?.bodyType);
+  const verified=d?.identityVerification?.status==="verified"?classify(d.identityVerification.bodyType):null;
+  const heading=classify(d?.heading);
+  // Only inspect path, not tracking parameters or the seller's domain.
+  const path=(d?.listingUrl||"").replace(/^https?:\/\/[^/]+/i,"").split(/[?#]/)[0].replace(/[-_]/g," ").replace(/\bconv\b/gi,"convertible");
+  const fromUrl=classify(path);
+  const known=[verified,reported,heading,fromUrl].filter(Boolean);
+  const conflict=new Set(known).size>1 || (!!target&&known.some(b=>b!==target));
+  return {conflict,unverified:!!target&&!known.length};
+}
+function robustMedian(values:number[]) {
+  const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);
+  return a.length%2?a[i]:(a[i-1]+a[i])/2;
+}
+export function priceOutlierIds(peers:{id:string;price:number;close:boolean}[]) {
+  const cohort=peers.filter(p=>p.close);
+  if(cohort.length<5)return new Set<string>();
+  const center=robustMedian(cohort.map(p=>p.price));
+  const mad=robustMedian(cohort.map(p=>Math.abs(p.price-center)));
+  if(!mad||!center)return new Set<string>();
+  const flagged=cohort.filter(p=>.6745*Math.abs(p.price-center)/mad>3.5&&Math.abs(p.price-center)/center>.2);
+  return new Set(cohort.length-flagged.length>=4?flagged.map(p=>p.id):[]);
+}
 export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void):MarketEstimate {
   const result:MarketEstimate={rangeDiagnostics:null,diagnostics:null,retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
@@ -48,6 +77,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     let identity=c.equivalenceTier;
     const yearGap=Math.abs(c.year-input.year);
     const details=c.marketCheckDetails;
+    const body=bodyEvidence(input.bodyClass,c);
     const candidatePower=resolvePowertrain({make:details?.identityVerification?.make||input.make,model:c.model,trim:details?.identityVerification?.trim||c.trim,fuelType:details?.identityVerification?.fuelType||details?.fuelType,heading:details?.heading});
     const targetFuel=targetPower.fuel, fuel=candidatePower.fuel;
     const candidateConfig=resolvePricingConfiguration({make:input.make,model:c.model,year:c.year,drive:details?.drivetrain,trim:c.trim});
@@ -90,7 +120,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     if(input.confirmedConfiguration?.trim&&identity==="direct"&&!effectiveTrimMatch){
       identity="near";resolvedNotes.push("Dealer-confirmed subject trim differs from or is missing on this listing; retained as directional evidence only.");
     }
-    const sameConfiguration=effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&!engineConflict&&!!targetFuel&&fuel===targetFuel&&(driveRelation==="exact"||driveRelation==="compatible")&&identity==="direct";
+    const sameConfiguration=!body.conflict&&!body.unverified&&effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&!engineConflict&&!!targetFuel&&fuel===targetFuel&&(driveRelation==="exact"||driveRelation==="compatible")&&identity==="direct";
     const driveConflict=driveRelation==="conflict";
     // Near peers can inform direction; supporting/rejected or explicit drivetrain/fuel conflicts cannot set a price.
     const normalized={targetFuel,fuel,targetDrive,drive,targetTrim,trim:exactTrim(corePowertrainTrim(candidateTrim,fuel,input.make))};
@@ -107,6 +137,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       yearGap>2&&"year_gap_over_2",
       (targetFuel&&fuel&&targetFuel!==fuel)&&"fuel_conflict",
       (targetPower.unverified||candidatePower.unverified||(electrifiedPowertrain(targetFuel)&&!fuel)||(electrifiedPowertrain(fuel)&&!targetFuel))&&"powertrain_unverified",
+      body.conflict&&"body_configuration_conflict",
       driveConflict&&"drive_conflict",
       engineConflict&&"engine_cylinder_conflict",
       (c.equivalenceReasons||[]).some(r=>/transmission differs|engine family differs|generation mismatch|material variant differs|body configuration differs|cab configuration differs/i.test(r))&&"material_identity_conflict",
@@ -118,10 +149,10 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     if(!positive(price)){trace?.({id:c.id,stage:"rejected",reasons:["invalid_adjusted_price"],normalized});rejected++;continue;}
     const missingTrim=genericProviderTrim(targetConfig.trim)||genericProviderTrim(candidateTrim)||!!(recoverFromGeneric&&!verifiedTrim)||/[/]|\bunknown\b/i.test(targetConfig.trim||"")||/\bunknown\b/i.test(candidateTrim||"");
     const missingEngine=!!input.cylinders&&!candidateCylinders&&targetFuel==="gasoline";
-    const missingConfig=(missingEngine||!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
+    const missingConfig=(body.unverified||missingEngine||!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
     const close=identity==="direct"&&!missingConfig&&yearGap===0&&effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
-      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(missingEngine?["engine_cylinders_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
+      ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(body.unverified?["body_configuration_unverified"]:[]), ...(missingEngine?["engine_cylinders_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
       ...(yearGap!==0?["year_not_exact"]:[]), ...(!effectiveTrimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),
@@ -146,7 +177,11 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       unique.set(key(c),{peer,selected:c.included,observation});
     } else trace?.({id:c.id,stage:"duplicate_removed",reasons:["higher_weight_or_earlier_duplicate_retained"]});
   }
-  const entries=[...unique.values()].sort((a,b)=>a.peer.id.localeCompare(b.peer.id));
+  const allEntries=[...unique.values()].sort((a,b)=>a.peer.id.localeCompare(b.peer.id));
+  const outliers=priceOutlierIds(allEntries.map(e=>e.peer));
+  const entries=allEntries.filter(e=>!outliers.has(e.peer.id));
+  for(const e of allEntries.filter(e=>outliers.has(e.peer.id)))trace?.({id:e.peer.id,stage:"robust_outlier",reasons:["robust_price_outlier","Retained in candidate listings for review; excluded from primary pricing."]});
+  if(outliers.size)result.reasons.push(outliers.size+" unusually priced close listing(s) excluded from pricing; review condition, equipment and title before relying on them.");
   const observations=entries.map(e=>e.observation);
   for(const {peer,observation} of entries){
     if(peer.close)continue;
@@ -163,6 +198,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   if(!peers.length){result.reasons.push("No defensible direct or related pricing evidence; do not infer a retail price.");return result;}
   // A pile of weak observations cannot drown out a meaningful close-peer cohort.
   const uncappedPeers=peers.map(p=>({...p}));
+  const rawPricePeers=[...uncappedPeers,...allEntries.filter(e=>outliers.has(e.peer.id)).map(e=>e.peer)];
   // Cap weaker *cohorts*, even when only one strongest derivative listing exists.
   // A lone distant match does not warrant high confidence; related rows remain context.
   const derivativePeers=peers.filter(p=>p.derivativeRelevance!==undefined);
@@ -204,7 +240,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const closeFullSpread=closeMedian?(Math.max(...closePeers.map(p=>p.price))-Math.min(...closePeers.map(p=>p.price)))/closeMedian:null;
   const medianDivergence=closeMedian?Math.abs(median-closeMedian)/closeMedian:null;
   const variability:MarketVariability=peers.length<2?"Insufficient":
-    fullSpread>.5||spread>.2||(medianDivergence??0)>.15?"High":
+    outliers.size>0||fullSpread>.5||spread>.2||(medianDivergence??0)>.15?"High":
     fullSpread>.35||spread>.12||(medianDivergence??0)>.10?"Moderate":"Low";
   const confidence:Evidence=closeCount>=8&&closeEffective>=6&&closeWeight>=.8&&closeSpread!==null&&closeSpread<=.12&&closeFullSpread!==null&&closeFullSpread<=.35&&medianDivergence!==null&&medianDivergence<=.10?"High":
     closeCount>=4&&closeEffective>=3&&closeWeight>=.6&&closeSpread!==null&&closeSpread<=.2&&closeFullSpread!==null&&closeFullSpread<=.5&&medianDivergence!==null&&medianDivergence<=.15?"Medium":"Low";
@@ -213,11 +249,11 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const previousConfidence:Evidence=closeCount>=8&&effective>=6&&closeWeight>=.8&&spread<=.12&&fullSpread<=.35?"High":
     closeCount>=4&&effective>=3&&closeWeight>=.6&&spread<=.2&&fullSpread<=.5?"Medium":"Low";
   const stressFor=(level:Evidence)=>level==="High"?.05:level==="Medium"?.10:.15;
-  const stress=Math.max(stressFor(confidence),stressFor(previousConfidence));
+  const stress=Math.max(stressFor(confidence),stressFor(previousConfidence),outliers.size?.15:0);
   result.diagnostics={closeEffectiveCount:Math.round(closeEffective*10)/10,closeWeightShare:closeWeight,closeCentralSpread:closeSpread,closeFullSpread,broadCentralSpread:spread,broadFullSpread:fullSpread,medianDivergence,variability,minimumResaleStress:stress};
   const retail=round(median*(1-discount));
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
-  const observedLow=round(Math.min(quantile(peers,.1),quantile(uncappedPeers,.1))*(1-discount)), observedHigh=round(Math.max(quantile(peers,.9),quantile(uncappedPeers,.9))*(1-discount));
+  const observedLow=round(Math.min(quantile(peers,.1),quantile(uncappedPeers,.1),quantile(rawPricePeers,.1))*(1-discount)), observedHigh=round(Math.max(quantile(peers,.9),quantile(uncappedPeers,.9),quantile(rawPricePeers,.9))*(1-discount));
   const stressLow=round(median*(1-stress)*(1-discount)), stressHigh=round(median*(1+stress)*(1-discount));
   const cohorts=observedTrimCohorts(input,peers);
   const trimLow=cohorts.length>=2?Math.min(...cohorts.map(c=>c.retail)):null;
@@ -234,6 +270,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
   result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
   result.reasons.push("Pricing confidence uses the close-peer cohort’s effective size, price consistency and influence on the weighted estimate. Overall asking-price dispersion is reported separately.");
+  if(confidence==="Low"&&closeCount>=4)result.reasons.push("Close-peer price consistency limits confidence; review price differences rather than automatically expanding the search.");
   if(variability==="High")result.reasons.push("High broader market price variability: verify why prices differ; the full-cohort downside stress and range remain in force.");
   if(result.adjustedCount)result.reasons.push(result.adjustedCount+" listing(s) normalized with observed trim/year differences; matched asking-price evidence is not a sold-price premium. Adjusted peers remain lower-confidence than direct peers.");
   if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year listings near the subject mileage.");

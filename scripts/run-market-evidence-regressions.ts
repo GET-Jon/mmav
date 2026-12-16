@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import {bodyEvidence,priceOutlierIds} from "../lib/decision-engine/market-v2";
+import type {MarketComp} from "../types/comps";
+const c:MarketComp={id:"test",included:true,source:"test",distance:0,year:2014,model:"4 Series",trim:"428i",mileage:100000,askingPrice:11000,qualityScore:90,marketCheckDetails:{bodyType:"Car"}};
+assert.deepEqual(bodyEvidence("Coupe",c),{conflict:false,unverified:true});
+assert.equal(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Car",listingUrl:"https://example.com/used-428i-convertible/"}}).conflict,true);
+assert.deepEqual(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Car",listingUrl:"https://example.com/used-428i-coupe/"}}),{conflict:false,unverified:false});
+assert.equal(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Coupe",heading:"428i convertible"}}).conflict,true);
+const p=[9800,10000,10500,11000,11500,12000,22000].map((price,i)=>({id:String(i),price,close:true}));
+assert.deepEqual([...priceOutlierIds(p)],["6"]);
+assert.equal(priceOutlierIds(p.slice(3)).size,0);
+console.log("Market evidence regressions passed");
