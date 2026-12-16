@@ -351,6 +351,13 @@ export function canonicalVehicleVariant(vehicle: VehicleIdentity) {
   const cleanedTrim = stripDrivetrainBranding(vehicle.trim);
   const normalizedTrim = normalizeVehicleText(cleanedTrim);
 
+  // A decoder may place a model-family label in the trim field. If the model
+  // already identifies a derivative, do not let a family label replace it.
+  const trimFamily = canonicalModelFamily({...vehicle, model: cleanedTrim, trim: ""});
+  if (normalizedModel && normalizedFamily && normalizedModel !== normalizedFamily &&
+      normalizedTrim && normalizedTrim === normalizeVehicleText(trimFamily) &&
+      /\b(series|class)\b/.test(normalizedTrim)) return normalizedModel;
+
   // Prefer a substantive trim/derivative once drivetrain branding is removed.
   // Examples: "EQE350 4MATIC" -> "EQE350", "760i xDrive" -> "760i".
   if (

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import {canonicalVehicleVariant} from "../lib/marketcheck/vehicle-identity";
+assert.equal(canonicalVehicleVariant({year:2014,make:"BMW",model:"428i",trim:"3-Series"}),"428i");
+assert.equal(canonicalVehicleVariant({year:2015,make:"BMW",model:"335i GT",trim:"3-Series"}),"335i gt");
+assert.equal(canonicalVehicleVariant({year:2019,make:"Toyota",model:"Camry",trim:"XSE"}),"xse");
 import {readFileSync} from "node:fs";
 import {replayReview,type ReviewInput} from "../lib/decision-engine/review-snapshot";
 import {readSavedReview} from "../lib/decision-engine/acquisition-review";

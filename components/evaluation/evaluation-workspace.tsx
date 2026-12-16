@@ -44,7 +44,7 @@ import {
 } from "@/lib/evaluation/vehicle-identity-profile";
 import { buildExpansionMarkets } from "@/lib/marketcheck/metro-expansion";
 import { findModelTaxonomyFallback } from "@/lib/marketcheck/model-taxonomy";
-import { dedicatedBmwMModel, resolveSemanticFuelType } from "@/lib/marketcheck/vehicle-identity";
+import { canonicalVehicleVariant, dedicatedBmwMModel, resolveSemanticFuelType } from "@/lib/marketcheck/vehicle-identity";
 import { calculateCompSummary } from "@/lib/comps";
 import { buildRefinementEvent, type RefinementEvent, type RefinementSnapshot } from "@/lib/comps-refinement-history";
 import { createCompAuditCsv } from "@/lib/comps-audit-export";
@@ -1978,9 +1978,12 @@ export function EvaluationWorkspace({
   const vehicleMake = decodedVehicle?.make || manualVehicle.make || "";
   const rawVehicleModel = decodedVehicle?.model || manualVehicle.model || "";
   const vehicleModel = dedicatedBmwMModel(vehicleMake, rawVehicleModel, decodedVehicle?.trim || manualVehicle.trim) || rawVehicleModel;
-  const vehicleTrim = decodedVehicle?.trim || manualVehicle.trim || "";
   const confirmedConfiguration=decodedVehicle?.dealerConfirmedConfiguration||manualVehicle.dealerConfirmedConfiguration;
-  const configurationValues:ConfigurationValues={trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||confirmedConfiguration?.drivetrain||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
+  const rawVehicleTrim=decodedVehicle?.trim || manualVehicle.trim || "";
+  const normalizedVehicleVariant=canonicalVehicleVariant({year:Number(vehicleYear)||0,make:vehicleMake,model:rawVehicleModel,trim:rawVehicleTrim});
+  const familyLabelInTrim=/\b(series|class)\b/i.test(rawVehicleTrim) && normalizedVehicleVariant && normalizedVehicleVariant!==rawVehicleTrim.toLowerCase().replace(/-/g," ");
+  const vehicleTrim = confirmedConfiguration?.trim || (familyLabelInTrim ? normalizedVehicleVariant : rawVehicleTrim || vehicleIdentityProfile?.variant || "");
+  const configurationValues:ConfigurationValues={trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:confirmedConfiguration?.drivetrain||vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
   const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType||"",drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
   const configurationSearchPending=needsConfigurationSearch(currentConfigurationSearchScope,completedConfigurationSearchScope);
   const configurationSearchNotice=currentConfigurationSearchScope && !configurationSearchPending
@@ -1994,7 +1997,7 @@ export function EvaluationWorkspace({
     const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,cab:values.cab,bed:values.bed,sources};
     pendingConfigurationReassessment.current=primaryMarket?{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}:null;
     if(decodedVehicle){
-      const next={...decodedVehicle,trim:values.trim,engineCylinders:values.cylinders,driveType:decodedVehicle.driveType||values.drivetrain,dealerConfirmedConfiguration:confirmed};
+      const next={...decodedVehicle,trim:values.trim,engineCylinders:values.cylinders,driveType:values.drivetrain||decodedVehicle.driveType,dealerConfirmedConfiguration:confirmed};
       setDecodedVehicle(next);
       setVehicleIdentityProfile(buildDeterministicVehicleIdentityProfile(next));
     }else setManualVehicle(v=>({...v,trim:values.trim,dealerConfirmedConfiguration:confirmed}));
@@ -2991,7 +2994,7 @@ export function EvaluationWorkspace({
     ).trim();
     const model = dedicatedBmwMModel(make, exactVehicleModel || profileModel, vehicleOverride?.trim || vehicleTrim) || exactVehicleModel || profileModel;
     const profileVariant = String(
-      activeVehicleIdentityProfile?.variant || "",
+      confirmedConfiguration?.trim || (familyLabelInTrim ? vehicleTrim : activeVehicleIdentityProfile?.variant) || "",
     ).trim();
     const trim =
       dedicatedBmwMModel(make, model, vehicleOverride?.trim || vehicleTrim)
@@ -3078,16 +3081,14 @@ export function EvaluationWorkspace({
           qualificationTrim:
             dedicatedBmwMModel(make, model, vehicleTrim)
               ? vehicleTrim
-              : activeVehicleIdentityProfile
-                ? activeVehicleIdentityProfile.variant
-                : vehicleTrim,
+              : profileVariant || vehicleTrim,
           qualificationFuelType:
             activeVehicleIdentityProfile?.fuelType ||
             decodedVehicle?.fuelType ||
             null,
           qualificationDrivetrain:
-            activeVehicleIdentityProfile?.drivetrain ||
-            decodedVehicle?.driveType || manualVehicle.dealerConfirmedConfiguration?.drivetrain ||
+            confirmedConfiguration?.drivetrain || activeVehicleIdentityProfile?.drivetrain ||
+            decodedVehicle?.driveType ||
             null,
           qualificationBodyType:
             activeVehicleIdentityProfile?.bodyClass ||
@@ -3567,7 +3568,7 @@ export function EvaluationWorkspace({
           // Search the exact derivative first (TTS, M4, RAV4 Prime, etc.).
           // The canonical model family remains an alternate provider alias.
           model: vehicleModel || vehicleIdentityProfile?.modelFamily,
-          trim: confirmedConfiguration?.trim || vehicleIdentityProfile?.variant || vehicleTrim,
+          trim: confirmedConfiguration?.trim || (familyLabelInTrim ? vehicleTrim : vehicleIdentityProfile?.variant) || vehicleTrim,
           prioritizeConfiguration: configurationSearchPending,
           vin: String(decodedVehicle?.vin || vin || "").trim().toUpperCase(),
           providerAliases: [
@@ -5544,10 +5545,10 @@ export function EvaluationWorkspace({
   })();
 
   // The preview evaluator and saved shadow snapshot consume identical inputs.
-  const reviewPowertrain=resolveSemanticFuelType({make:vehicleMake,model:rawVehicleModel,trim:decodedVehicle?.trim||manualVehicle.trim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType,secondaryFuel:decodedVehicle?.secondaryFuel,electrificationLevel:decodedVehicle?.electrificationLevel});
+  const reviewPowertrain=resolveSemanticFuelType({make:vehicleMake,model:rawVehicleModel,trim:vehicleTrim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType,secondaryFuel:decodedVehicle?.secondaryFuel,electrificationLevel:decodedVehicle?.electrificationLevel});
   const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:reviewPowertrain,drive:configurationValues.drivetrain,
-                    trim:decodedVehicle?.trim || manualVehicle.trim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed,sources:confirmedConfiguration.sources}:undefined,assumptions:activeAssumptions};
+                    trim:vehicleTrim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed,sources:confirmedConfiguration.sources}:undefined,assumptions:activeAssumptions};
   const engineReviewInput: EngineInput = {
                   valuation: valuationInput,
                   market: { count: compSummary.includedCount, confidence: compSummary.includedCount ? compSummary.confidence : "None",
@@ -5561,7 +5562,7 @@ export function EvaluationWorkspace({
                   purchasingProfile: activeAssumptions.purchasingProfile ?? null,
                   dealerFitVehicle:{year:vehicleYear,make:vehicleMake,model:vehicleModel,trim:vehicleTrim,
                     bodyClass:simplifiedVehicleBodyClass||vehicleBodyClass,fuelType:decodedVehicle?.fuelType||null,
-                    driveType:decodedVehicle?.driveType||null,mileage:targetMileage,notes:notes||null},
+                    driveType:configurationValues.drivetrain||null,mileage:targetMileage,notes:notes||null},
                   searching: evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading,
                   minimumProfit: activeAssumptions.bidSettings.minimumTargetProfit,};
   const engineReviewTiming = {activeAge:liquidityActiveDays||null,soldMedian:liquiditySoldMedian||null,historicalSoldCount:liquiditySampleSize||null,source:liquidity?.source};
@@ -5698,7 +5699,7 @@ export function EvaluationWorkspace({
   // Start the single budgeted improvement pass once the initial market results
   // have settled. The key prevents repeated provider calls on re-renders.
   useEffect(() => {
-    if (activeStage !== "market" || restoredSearchInterrupted || configurationSearchPending || !marketCheckSearchMeta || marketCheckLoading ||
+    if (activeStage !== "market" || restoredSearchInterrupted || configurationSearchPending || (familyLabelInTrim && !configurationValues.drivetrain) || !marketCheckSearchMeta || marketCheckLoading ||
         evaluationRunning || compSearchImproving || autoDevDiscoveryLoading || compSearchHandedOff ||
         automaticCompSearchCompleted || !draftReady || !targetMileage ||
         (primaryMarket && searchCoverage.needsCrossCheck ? automaticMarketPassFinished : (
