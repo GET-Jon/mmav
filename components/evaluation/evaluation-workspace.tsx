@@ -1,6 +1,7 @@
 "use client";
 
 import { configurationSources } from "@/lib/decision-engine/confirmed-configuration";
+import { configurationPreflight } from "@/lib/decision-engine/configuration-preflight";
 import { ConfirmConfigurationDialog, type ConfigurationValues } from "@/components/evaluation/confirm-configuration-dialog";
 import { fetchMarketSearchJson } from "@/lib/market-search-response";
 import Link from "next/link";
@@ -1180,6 +1181,8 @@ export function EvaluationWorkspace({
   const [purchasingProfileOpen, setPurchasingProfileOpen] = useState(false);
   const [canEditPurchasingProfile, setCanEditPurchasingProfile] = useState(false);
   const [configurationDialogOpen,setConfigurationDialogOpen]=useState(false);
+  const [initialSearchDeferred,setInitialSearchDeferred]=useState(false);
+  const [initialSearchApproved,setInitialSearchApproved]=useState(false);
   const [completedConfigurationSearchScope,setCompletedConfigurationSearchScope]=useState<string|null>(initialSavedPayload?.completedConfigurationSearchScope ?? null);
   const [configurationSearchOutcome,setConfigurationSearchOutcome]=useState<"completed"|"unsupported"|null>(initialSavedPayload?.configurationSearchOutcome ?? null);
   const [configurationReassessed,setConfigurationReassessed]=useState<{before:{count:number;close:number;retail:number|null};after:{count:number;close:number;retail:number|null}}|null>(null);
@@ -1998,6 +2001,7 @@ export function EvaluationWorkspace({
     pendingConfigurationReassessment.current=primaryMarket?{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}:null;
     if(decodedVehicle){
       const next={...decodedVehicle,trim:values.trim,engineCylinders:values.cylinders,driveType:values.drivetrain||decodedVehicle.driveType,dealerConfirmedConfiguration:confirmed};
+      vehicleIdentityRequestVinRef.current="";vehicleIdentityProfilePromiseRef.current=null;
       setDecodedVehicle(next);
       setVehicleIdentityProfile(buildDeterministicVehicleIdentityProfile(next));
     }else setManualVehicle(v=>({...v,trim:values.trim,dealerConfirmedConfiguration:confirmed}));
@@ -2009,6 +2013,7 @@ export function EvaluationWorkspace({
       setAutoDevDiscoveryStatus("");
     }
     setShadowAnswers({scope:"",values:{}});
+    if(initialSearchDeferred)setInitialSearchApproved(true);
     setConfigurationDialogOpen(false);
   }
   const compTaxonomyFallback = findModelTaxonomyFallback({
@@ -2020,6 +2025,11 @@ export function EvaluationWorkspace({
         .filter(Boolean)
         .join(" / ")
     : [vehicleMake, vehicleModel].filter(Boolean).join(" ");
+  useEffect(()=>{
+    if(!initialSearchDeferred||!initialSearchApproved||configurationDialogOpen||!draftReady||!decodedVehicle||marketCheckLoading||marketCheckInFlightRef.current)return;
+    setInitialSearchDeferred(false);setInitialSearchApproved(false);
+    void pullMarketCheckComps(decodedVehicle);
+  },[initialSearchDeferred,initialSearchApproved,configurationDialogOpen,draftReady,decodedVehicle,marketCheckLoading]);
   const vehicleBodyClass =
     decodedVehicle?.bodyClass || manualVehicle.bodyClass || "";
 
@@ -4384,6 +4394,7 @@ export function EvaluationWorkspace({
     setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
     vinDecodeRequestRef.current++;
+    setInitialSearchDeferred(false);setInitialSearchApproved(false);
     setConfigurationDialogOpen(false);setConfigurationReassessed(null);setCompletedConfigurationSearchScope(null);setConfigurationSearchOutcome(null);pendingConfigurationReassessment.current=null;
     failedSearchRetryRef.current = null;
     setShadowAnswers({scope:"",values:{}});
@@ -5000,6 +5011,10 @@ export function EvaluationWorkspace({
       bodyClass: newlyDecodedVehicle.bodyClass,
     });
 
+    const baseline=buildDeterministicVehicleIdentityProfile(newlyDecodedVehicle);
+    if(process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW==="1" && configurationPreflight({trim:newlyDecodedVehicle.trim,drive:newlyDecodedVehicle.driveType||baseline.drivetrain,body:newlyDecodedVehicle.bodyClass}).length>0){
+      setInitialSearchDeferred(true);setInitialSearchApproved(false);setConfigurationDialogOpen(true);setEvaluationRunning(false);return;
+    }
     await pullMarketCheckComps(newlyDecodedVehicle);
     setEvaluationRunning(false);
   }
@@ -6919,7 +6934,7 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
-      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} sources={confirmedConfiguration?.sources} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} onClose={()=>setConfigurationDialogOpen(false)} onApply={applyConfiguration}/>}
+      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} sources={confirmedConfiguration?.sources} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} preSearch={initialSearchDeferred} onClose={()=>setConfigurationDialogOpen(false)} onSkip={initialSearchDeferred?()=>{setConfigurationDialogOpen(false);setInitialSearchApproved(true);}:undefined} onApply={applyConfiguration}/>}
       {compMarketEditorOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6 backdrop-blur-sm">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -8328,12 +8343,12 @@ export function EvaluationWorkspace({
                     </div>
                   </div>
                   <div className="mt-3 text-[11px] font-bold text-slate-400">
-                    Market search begins after Vehicle and becomes actionable after Condition.
+                    {initialSearchDeferred?"Confirm the vehicle details before starting the market search.":"Market search begins after Vehicle and becomes actionable after Condition."}
                   </div>
                 </div>
               ) : (
                 <div className="mt-4 flex-1">
-                  {marketSearchInProgress ? (
+                  {initialSearchDeferred ? <div className="rounded-xl bg-amber-50 p-4 text-sm"><p className="font-bold">A few vehicle details could improve your search.</p><button type="button" onClick={openConfigurationDialog} className="mt-3 w-full rounded-lg bg-blue-700 p-3 font-bold text-white">Confirm vehicle details →</button><button type="button" onClick={()=>setInitialSearchApproved(true)} className="mt-2 w-full text-xs font-bold text-blue-700">Search with available details →</button></div> : marketSearchInProgress ? (
                     <div role="status" aria-live="polite" className="overflow-hidden rounded-xl border border-blue-100 bg-blue-50 px-4 py-4">
                       <div className="flex items-center justify-between gap-4">
                         <div className="text-sm font-black text-blue-700">
@@ -8363,7 +8378,7 @@ export function EvaluationWorkspace({
                         <div className="rounded-xl bg-slate-50 p-3"><div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wide text-slate-500"><VerdictMetricIcon kind="evidence" compact/>Pricing Confidence</div><div className={`mt-1 text-lg font-black ${marketConfidence==="High"?"text-emerald-700":marketConfidence==="Medium"?"text-slate-900":"text-amber-700"}`}>{marketConfidence}</div><p className="text-xs text-slate-500">{primaryMarket?.closeCount??compSummary.primaryCompCount??0} close · {primaryMarket?.count??compSummary.includedCount} total listings</p></div>
                       </div>
                       {activeStage === "market" ? (<>
-                        {autoVerdictReady ? <p role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs font-bold text-emerald-800">✓ Strong pricing evidence established. Opening Verdict… <button type="button" onClick={()=>setAutoVerdictArmed(false)} className="ml-2 underline">Stay here</button></p> : (marketConfidence==="Low" || marketConfidence==="None" || configurationSearchPending || !vehicleTrim || lastSearch?.status==="failed") && <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900"><strong>{lastSearch?.status==="failed"?"Search interrupted.":configurationSearchPending||!vehicleTrim?"Confirm vehicle configuration.":sufficientPricingDepth?"Prices vary across close matches.":"Limited pricing evidence."}</strong> <button type="button" onClick={()=>{setAutoVerdictArmed(false);openConfigurationDialog();}} className="font-bold text-blue-700 underline">Confirm vehicle details →</button></div>}
+                        {autoVerdictReady ? <p role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs font-bold text-emerald-800">✓ Strong pricing evidence established. Opening Verdict… <button type="button" onClick={()=>setAutoVerdictArmed(false)} className="ml-2 underline">Stay here</button></p> : (marketConfidence==="Low" || marketConfidence==="None" || configurationSearchPending || !vehicleTrim || lastSearch?.status==="failed") && <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900"><strong>{lastSearch?.status==="failed"?"Search interrupted.":configurationSearchPending?"Updated configuration is ready to search.":!vehicleTrim?"Confirm vehicle configuration.":sufficientPricingDepth?"Prices vary across close matches.":"Limited pricing evidence."}</strong> <button type="button" onClick={()=>{setAutoVerdictArmed(false);openConfigurationDialog();}} className="font-bold text-blue-700 underline">{confirmedConfiguration?.trim?"Edit vehicle details →":"Confirm vehicle details →"}</button></div>}
                         <details className="mt-3 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700" onClick={()=>setAutoVerdictArmed(false)}>Market evidence &amp; methodology</summary><div className="mt-2 space-y-2 rounded-lg border border-slate-200 p-3"><p>{coverageDisclosure}</p><p>Price variability: {primaryMarket?.diagnostics?.variability??"Unknown"}. Adjusted asking prices, not completed sales.</p>{lastSearch&&<p>{lastSearch.status==="failed"?"Search interrupted; existing evidence retained.":`Search updated: ${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} new close peers.`}</p>}{configurationSearchNotice&&<p>{configurationSearchNotice}</p>}{configurationReassessed&&<p>Configuration reassessed using existing listings; no new search.</p>}{(primaryMarket?primaryMarket.reasons:compSummary.confidenceReasons||[]).map((reason,i)=><p key={i}>{reason}</p>)}</div></details>
                         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                           <button type="button" onClick={()=>{setAutoVerdictArmed(false);openCompMarketEditor();}} className={`flex-1 rounded-lg px-4 py-2.5 text-xs font-black ${continuePrimary?"border border-blue-200 bg-white text-blue-700":"bg-blue-700 text-white"}`}>{sufficientPricingDepth?"Review Evidence":"Improve Search"}</button>
