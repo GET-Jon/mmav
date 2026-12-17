@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import {adjacentYearEligibility} from "../lib/decision-engine/adjacent-year";
+import {bodyEvidence,priceOutlierIds,directionalOutlierIds} from "../lib/decision-engine/market-v2";
+import type {MarketComp} from "../types/comps";
+const c:MarketComp={id:"test",included:true,source:"test",distance:0,year:2014,model:"4 Series",trim:"428i",mileage:100000,askingPrice:11000,qualityScore:90,marketCheckDetails:{bodyType:"Car"}};
+assert.deepEqual(bodyEvidence("Coupe",c),{conflict:false,unverified:true});
+assert.equal(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Car",listingUrl:"https://example.com/used-428i-convertible/"}}).conflict,true);
+assert.deepEqual(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Car",listingUrl:"https://example.com/used-428i-coupe/"}}),{conflict:false,unverified:false});
+assert.equal(bodyEvidence("Coupe",{...c,marketCheckDetails:{bodyType:"Coupe",heading:"428i convertible"}}).conflict,true);
+const p=[9800,10000,10500,11000,11500,12000,22000].map((price,i)=>({id:String(i),price,close:true}));
+assert.deepEqual([...priceOutlierIds(p)],["6"]);
+assert.equal(priceOutlierIds(p.slice(3)).size,0);
+console.log("Market evidence regressions passed");
+
+const yearPair=(make:string,model:string,a:number,b:number,trim?:string)=>adjacentYearEligibility({make,model,year:a,trim},{make,model,year:b,trim});
+assert.equal(yearPair("BMW","4 Series",2014,2015,"428i"),true);
+assert.equal(yearPair("BMW","4 Series",2017,2018,"430i"),false);
+assert.equal(yearPair("Toyota","Camry",2018,2019,"XSE"),true);
+assert.equal(yearPair("Toyota","Camry",2020,2021,"XSE"),false);
+assert.equal(yearPair("Ford","F-150",2014,2015,"XLT"),false);
+assert.equal(yearPair("Tesla","Model 3",2023,2024,"Performance"),false);
+assert.equal(yearPair("Toyota","RAV4",2020,2021,"Hybrid XLE"),true);
+assert.equal(yearPair("Toyota","RAV4",2021,2022,"Hybrid XLE"),false);
+assert.equal(yearPair("Unknown make","Unknown model",2020,2021),false);
+assert.equal(yearPair("BMW","4 Series",2014,2016,"428i"),false);
+console.log("Adjacent year policy regressions passed");
+
+const anchor=[8471,10496,10999,11480].map((price,i)=>({id:"a"+i,price,close:true}));
+const high={id:"high",price:22790,close:false},low={id:"low",price:4500,close:false},ordinary={id:"ordinary",price:12500,close:false};
+assert.deepEqual([...directionalOutlierIds([...anchor,high,low,ordinary])],["high","low"]);
+assert.equal(directionalOutlierIds([...anchor.slice(0,3),high]).size,0);
+assert.equal(directionalOutlierIds([...anchor,high,{id:"cluster",price:22000,close:false}]).size,0);
+assert.equal(directionalOutlierIds([...anchor,{...ordinary,price:14000}]).size,0);
+assert.equal(directionalOutlierIds([{id:"a",price:5000,close:true},...anchor.slice(1),high]).size,0);
+assert.equal(directionalOutlierIds([high,low,ordinary]).size,0);
+console.log("Directional anomaly regressions passed");

@@ -1,3 +1,4 @@
+import { decodeCandidateVinIdentity, type CandidateVinIdentity } from "@/lib/marketcheck/candidate-vin-identity";
 import { dedicatedBmwMModel } from "@/lib/marketcheck/vehicle-identity";
 import { loadCompanyAssumptions } from "@/lib/company/dealership-profile";
 import { loadCompanyMarketCheckControls } from "@/lib/marketcheck/company-controls";
@@ -220,6 +221,7 @@ function buildCandidateVehicle(
       make,
       model: rawModel,
       trim,
+      heading: details.heading || raw.heading,
       fuelType:
         verification.fuelType ||
         details.fuelType ||
@@ -392,67 +394,6 @@ function resolveTargetIdentityFromVinMatch({
   return { target: effectiveTarget, resolution };
 }
 
-type CandidateVinIdentity = {
-  year: number | null;
-  make: string;
-  model: string;
-  trim: string;
-  bodyType: string;
-  drivetrain: string;
-  fuelType: string;
-  doors: number | null;
-  cylinders: number | null;
-};
-
-async function decodeCandidateVinIdentity(
-  vin: string,
-): Promise<CandidateVinIdentity | null> {
-  const normalizedVin = vin.trim().toUpperCase();
-  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(normalizedVin)) return null;
-
-  try {
-    const response = await fetch(
-      `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/${encodeURIComponent(
-        normalizedVin,
-      )}?format=json`,
-      // VIN-decoded manufacturer identity is stable. Reuse successful fetch
-      // responses across overlapping market searches rather than repeatedly
-      // calling the public NHTSA service for the same VIN.
-      { next: { revalidate: 60 * 60 * 24 * 30 } },
-    );
-    if (!response.ok) return null;
-
-    const payload = (await response.json()) as {
-      Results?: Array<Record<string, string>>;
-    };
-    const row = payload.Results?.[0];
-    if (!row) return null;
-
-    const make = String(row.Make || "").trim();
-    const model = String(row.Model || "").trim();
-    const trim = String(row.Trim || row.Series || "").trim();
-
-    return {
-      year: Number(row.ModelYear || 0) || null,
-      make,
-      model,
-      trim,
-      bodyType: String(row.BodyClass || "").trim(),
-      drivetrain: String(row.DriveType || "").trim(),
-      fuelType: resolveSemanticFuelType({
-        make,
-        model,
-        trim,
-        fuelType: row.FuelTypePrimary || "",
-      }),
-      doors: Number(row.Doors || 0) || null,
-      cylinders: Number(row.EngineCylinders || 0) || null,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function compNeedsVinIdentityVerification(comp: RankedComp) {
   const classification = String(comp.candidateClassification || "").toLowerCase();
   const reasons = (comp.equivalenceReasons || []).join(" ").toLowerCase();
@@ -560,6 +501,9 @@ async function enrichAmbiguousCompsByVin({
           model: identity.model || null,
           trim: identity.trim || null,
           fuelType: identity.fuelType || null,
+          primaryFuel: identity.primaryFuel || null,
+          secondaryFuel: identity.secondaryFuel || null,
+          electrificationLevel: identity.electrificationLevel || null,
           drivetrain: identity.drivetrain || null,
           bodyType: identity.bodyType || null,
           doors: identity.doors,

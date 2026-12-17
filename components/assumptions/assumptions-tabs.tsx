@@ -94,12 +94,14 @@ function Field({
 
 export function AssumptionsTabs({
   assumptions,
+  visibleTabs = ["strategy","market","advanced"],
 }: {
   assumptions: Assumptions;
+  visibleTabs?: Tab[];
 }) {
   const normalizedAssumptions = normalizeAssumptions(assumptions);
 
-  const [activeTab, setActiveTab] = useState<Tab>("strategy");
+  const [activeTab, setActiveTab] = useState<Tab>(visibleTabs[0] ?? "strategy");
   const [draft, setDraft] = useState<Assumptions>(normalizedAssumptions);
   const [dirty, setDirty] = useState(false);
   const [saveLoading, setSaveLoading] = useState(false);
@@ -200,7 +202,7 @@ export function AssumptionsTabs({
     <div>
       <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap gap-2">
-          {tabs.map((tab) => (
+          {visibleTabs.length > 1 ? tabs.filter(tab=>visibleTabs.includes(tab.id)).map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -214,7 +216,7 @@ export function AssumptionsTabs({
             >
               {tab.label}
             </button>
-          ))}
+          )) : <span className="px-2 text-sm font-black text-slate-800">Default cost settings</span>}
         </div>
 
         <div className="flex items-center gap-2">
@@ -430,7 +432,7 @@ export function AssumptionsTabs({
       {activeTab === "advanced" ? (
         <div className="space-y-5">
           <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 text-sm font-semibold leading-6 text-amber-900">
-            Most dealerships should leave these settings alone. They control confidence and risk guardrails, not ordinary buying preferences. Dealership preferences belong in <strong>Insights → Teach Lot Logic</strong>.
+            Most dealerships should leave these settings alone. They control confidence and risk guardrails, not ordinary buying preferences. Dealership preferences belong in Buying Preferences.
           </div>
 
           <div className="grid items-stretch gap-5 lg:grid-cols-2">

@@ -20,6 +20,10 @@ jobs:
         run: npm run prebuild
       - name: Comp regression suite
         run: npx --yes tsx@4.20.6 scripts/run-comp-regressions.ts
+      - name: Decision engine 2.0 regression suite
+        run: npx --yes tsx@4.20.6 scripts/run-decision-engine-v2-regressions.ts
+      - name: Market evidence regressions
+        run: npx --yes tsx@4.20.6 scripts/run-market-evidence-regressions.ts
       - name: Billing period regression suite
         run: npx --yes tsx@4.20.6 scripts/run-billing-period-regressions.ts
       - name: Failed checkout regressions

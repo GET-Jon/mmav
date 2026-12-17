@@ -1,3 +1,4 @@
+import { readSavedReview, type AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import { AppTopNav } from "@/components/navigation/app-top-nav";
 import { DealsPipelineTable } from "@/components/deals/deals-pipeline-table";
 import { getCurrentCompanyForUser } from "@/lib/supabase/company";
@@ -23,6 +24,8 @@ type SavedEvaluation = {
   stretch_bid: number | null;
   expected_gross_profit: number | null;
   decision: string | null;
+  shadow_review?: AcquisitionSnapshot | null;
+  shadow_legacy_verdict?: string | null;
   risk_grade: string | null;
   auction_site: string | null;
   created_by: string | null;
@@ -95,7 +98,7 @@ async function getSavedEvaluations(userId: string) {
         risk_grade,
         auction_site,
         created_by,
-        updated_by
+        updated_by${process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? ",shadow_review:payload->shadowDecisionV2,shadow_legacy_verdict:payload->>shadowLegacyVerdict" : ""}
       `,
       )
       .eq("company_id", company.companyId)
@@ -137,11 +140,13 @@ async function getSavedEvaluations(userId: string) {
     companyUsers.map((member) => [member.id, member.label]),
   );
 
-  const evaluations = (evaluationsResult.data || []) as SavedEvaluation[];
+  const evaluations = (evaluationsResult.data || []) as unknown as SavedEvaluation[];
 
   return {
     evaluations: evaluations.map((evaluation) => ({
       ...evaluation,
+      shadow_review:process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1"?readSavedReview(evaluation.shadow_review):null,
+      shadow_legacy_verdict:process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1"&&typeof evaluation.shadow_legacy_verdict==="string"?evaluation.shadow_legacy_verdict:null,
       created_by_email: evaluation.created_by
         ? userEmailById.get(evaluation.created_by) || "Unknown user"
         : null,

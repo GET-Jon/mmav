@@ -1,6 +1,6 @@
 import type { Assumptions } from "@/types/assumptions";
 import type { CompSummary, MarketComp } from "@/types/comps";
-import { buildPrimaryPricingCohort, percentile } from "@/lib/comps-pricing-cohort";
+import { buildPrimaryPricingCohort, percentile, type PrimaryTrace } from "@/lib/comps-pricing-cohort";
 
 function roundToNearest(value: number, increment = 100) {
   return Math.round(value / increment) * increment;
@@ -228,6 +228,7 @@ export function calculateCompSummary({
   targetDrivetrain,
   targetEngine,
   assumptions,
+  trace,
 }: {
   comps: MarketComp[];
   targetMileage: number;
@@ -236,8 +237,10 @@ export function calculateCompSummary({
   targetDrivetrain?: string | null;
   targetEngine?: string | null;
   assumptions: Assumptions;
+  trace?: (row: PrimaryTrace) => void;
 }): CompSummary {
   const rawIncludedComps = comps.filter((comp) => comp.included === true);
+  if (trace) for (const c of comps) if (c.included !== true) trace({ id: c.id, stage: "not_selected", reasons: ["not_selected"] });
 
   // Automatic selections must pass the model's identity and quality rules.
   // A dealer may deliberately include any visible listing as an override; that
@@ -253,6 +256,10 @@ export function calculateCompSummary({
     );
   });
 
+  if (trace) for (const c of rawIncludedComps) if (!qualityPassingComps.includes(c)) trace({ id: c.id, stage: "qualification_rejected", reasons: [
+    ...(isHardRejected(c) ? ["identity_rejected"] : []),
+    ...(typeof c.qualityScore === "number" && !(c.qualityScore >= assumptions.compSettings.minimumQualityScore) ? ["quality_below_minimum"] : []),
+  ] });
   const prepared: ValuationComp[] = qualityPassingComps.map((comp) => ({
     comp,
     adjustedPrice: calculateAdjustedCompPrice({
@@ -268,6 +275,7 @@ export function calculateCompSummary({
   }));
 
   const { kept, excluded } = removeRobustPriceOutliers(prepared);
+  if (trace) for (const entry of excluded) trace({ id: entry.comp.id, stage: "robust_outlier", reasons: ["robust_price_outlier"] });
   const validComps = kept.map((entry) => entry.comp);
   const broadPrices = kept.map((entry) => entry.adjustedPrice);
   const cohort = buildPrimaryPricingCohort(kept, {
@@ -276,7 +284,7 @@ export function calculateCompSummary({
     fuelType: targetFuelType,
     drivetrain: targetDrivetrain,
     engine: targetEngine,
-  }, Math.max(4, assumptions.compSettings.minimumCompsForMediumConfidence));
+  }, Math.max(4, assumptions.compSettings.minimumCompsForMediumConfidence), trace);
   // No silent promotion of a tiny handful of good-looking comps. When there
   // are fewer than four close, uncapped matches, fall back to the existing
   // broad-market median with explicit low-confidence disclosure.

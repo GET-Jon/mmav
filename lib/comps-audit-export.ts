@@ -1,3 +1,4 @@
+import { redactExportCredentials } from "./export-redaction";
 import { calculateAdjustedCompPrice, calculateMileageAdjustment } from "@/lib/comps";
 import type { Assumptions } from "@/types/assumptions";
 import type { CompSummary, MarketComp } from "@/types/comps";
@@ -37,7 +38,7 @@ export function createCompAuditCsv({
   ];
 
   const quote = (input: string | number | boolean | null | undefined) =>
-    `"${String(input ?? "").replace(/"/g, '""')}"`;
+    `"${String(redactExportCredentials(input) ?? "").replace(/"/g, '""')}"`;
 
   const spread = summary.medianAdjusted > 0
     ? Number((((summary.highAdjusted - summary.lowAdjusted) / summary.medianAdjusted) * 100).toFixed(2))

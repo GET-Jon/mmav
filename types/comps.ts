@@ -61,6 +61,9 @@ export type MarketComp = {
       model?: string | null;
       trim?: string | null;
       fuelType?: string | null;
+      primaryFuel?: string | null;
+      secondaryFuel?: string | null;
+      electrificationLevel?: string | null;
       drivetrain?: string | null;
       bodyType?: string | null;
       doors?: number | null;

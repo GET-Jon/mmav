@@ -15,7 +15,21 @@ import {
   calculateMileageAdjustment,
 } from "@/lib/comps";
 import type { Assumptions } from "@/types/assumptions";
+import { resolvePowertrain } from "@/lib/marketcheck/vehicle-identity";
 import type { MarketComp } from "@/types/comps";
+
+function CompPowertrain({comp}:{comp:MarketComp}){
+  const d=comp.marketCheckDetails; const v=d?.identityVerification;
+  const power=resolvePowertrain({make:v?.make||d?.targetMake,model:comp.model,trim:v?.trim||comp.trim,fuelType:v?.fuelType||d?.fuelType,heading:d?.heading});
+  if(!power.fuel&&!power.unverified)return null;
+  const label=power.unverified?"Powertrain unverified":({"hybrid":"Hybrid","plug-in hybrid":"Plug-in hybrid","mild hybrid":"Mild hybrid","electric":"Electric","fuel cell":"Fuel cell","gasoline":"Gasoline","diesel":"Diesel"} as Record<string,string>)[power.fuel]||power.fuel;
+  return <span title={power.source} className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-semibold ${power.unverified?"bg-amber-100 text-amber-800":"bg-slate-100 text-slate-600"}`}>{label}</span>;
+}
+
+function pricingReason(reason:string){
+  const labels:Record<string,string>={not_auto_eligible:"Not eligible under the vehicle qualification rules",identity_not_direct_or_near:"Vehicle identity is not a direct or related pricing match",engine_cylinder_conflict:"Engine cylinder count differs from the subject",material_identity_conflict:"Material vehicle configuration differs",quality_below_minimum:"Listing quality below minimum threshold",drive_conflict:"Drivetrain differs from the subject",fuel_conflict:"Powertrain differs from the subject",powertrain_unverified:"Powertrain could not be verified or provider evidence conflicts",configuration_unverified:"Material configuration not fully confirmed",trim_not_exact:"Trim is not an exact confirmed match",mileage_gap_over_20000:"Mileage differs by more than 20,000 miles",mileage_capped:"Mileage adjustment was capped",mileage_not_normal:"Mileage adjustment has reduced reliability",dealer_excluded:"Excluded by dealer",higher_weight_duplicate_retained:"Duplicate listing; stronger copy retained",higher_weight_or_earlier_duplicate_retained:"Duplicate listing; another copy retained",confirmed_pickup_configuration_conflict:"Confirmed cab or bed configuration differs",confirmed_pickup_configuration_unverified:"Comparable cab or bed configuration could not be verified",year_not_exact:"Different model year",identity_not_direct:"Related rather than direct vehicle identity"};
+  return labels[reason]||reason.replaceAll("_"," ");
+}
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("en-US", {
@@ -187,11 +201,12 @@ function scoreImpactRows(comp: MarketComp) {
 function CompFitExplanation({
   comp,
   targetMileage,
-  assumptions,
+  assumptions, subjectTrim, pricingClose,
 }: {
   comp: MarketComp;
   targetMileage: number;
   assumptions: Assumptions;
+  subjectTrim?: string; pricingClose?: boolean;
 }) {
   const factors = comp.marketCheckDetails?.compFitFactors;
   const targetYear = comp.marketCheckDetails?.targetYear;
@@ -213,7 +228,7 @@ function CompFitExplanation({
           </div>
           <div className="mt-2 text-xl font-black text-slate-950">
             {rejected ? "Not suitable for pricing" :
-              comp.equivalenceTier === "direct" ? "Same vehicle configuration" :
+              comp.equivalenceTier === "direct" ? (pricingClose===false||subjectTrim===""?"Core vehicle identity aligned — pricing match unverified":"Same vehicle configuration") :
               comp.equivalenceTier === "near" ? "Related vehicle — different trim or configuration" :
               "Supporting market evidence"}
           </div>
@@ -249,20 +264,20 @@ function CompFitExplanation({
           </div>
         </div>
       ) : (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <details className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
+          <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-black uppercase tracking-[0.1em] text-amber-700">
-                What lowered this score
+                ▸ What lowered this score
               </div>
               <div className="mt-0.5 text-xs font-semibold text-amber-900">
-                Technical relevance score (not a pricing-confidence percentage). Only deductions below reduce it.
+                Original retrieval relevance score — recorded before current pricing reassessment. Not a pricing-confidence percentage.
               </div>
             </div>
             <div className="rounded-full bg-white px-3 py-1 text-xs font-black text-slate-700">
-              Final {comp.qualityScore}/100
+              Original {comp.qualityScore}/100
             </div>
-          </div>
+          </summary>
 
           {scoreImpactRows(comp).length ? (
             <div className="mt-3 divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white/80">
@@ -300,13 +315,13 @@ function CompFitExplanation({
               provider-text penalty is not counted in the final score.
             </div>
           ) : null}
-        </div>
+        </details>
       )}
 
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl bg-white px-3 py-3">
           <div className="text-[9px] font-black uppercase text-slate-400">
-            Equivalence
+            Original equivalence
           </div>
           <div className="mt-1 text-sm font-black text-slate-900">
             {tierLabel(comp)}
@@ -355,7 +370,7 @@ function CompFitExplanation({
             Market distance
           </div>
           <div className="mt-1 text-sm font-black text-slate-900">
-            {formatNumber(comp.distance)} mi
+            {comp.source === "Auto.dev" ? "Not verified" : `${formatNumber(comp.distance)} mi`}
           </div>
           <div className="mt-1 text-xs font-semibold text-slate-500">
             Target mileage: {formatNumber(targetMileage)} mi
@@ -378,8 +393,9 @@ export function MarketCompsTable({
   targetDrivetrain,
   assumptions,
   onToggleIncluded,
-  maxVisibleRows,
+  maxVisibleRows, previewRows,
   primaryCompIds = [],
+  reviewPeers, reviewTrace, subjectTrim,
 }: {
   comps: MarketComp[];
   targetMileage: number;
@@ -387,7 +403,11 @@ export function MarketCompsTable({
   assumptions: Assumptions;
   onToggleIncluded: (id: string) => void;
   maxVisibleRows?: number;
+  previewRows?: number;
   primaryCompIds?: string[];
+  reviewTrace?: import("@/lib/decision-engine/market-v2").MarketTrace[];
+  subjectTrim?: string;
+  reviewPeers?: import("@/lib/decision-engine/market-v2").MarketEstimate["peers"];
 }) {
   const [sorting, setSorting] = useState<SortingState>([
     { id: "qualityScore", desc: true },
@@ -426,6 +446,8 @@ export function MarketCompsTable({
     }
   }
 
+  const traceById=useMemo(()=>{const map=new Map<string,string[]>();for(const row of reviewTrace||[]){map.set(row.id,[...(map.get(row.id)||[]),...row.reasons]);}return map;},[reviewTrace]);
+  const reviewById = useMemo(()=>new Map(reviewPeers?.map(p=>[p.id,p])),[reviewPeers]);
   const primaryIds = useMemo(() => new Set(primaryCompIds), [primaryCompIds]);
 
   const columns = useMemo<ColumnDef<MarketComp>[]>(
@@ -438,7 +460,7 @@ export function MarketCompsTable({
           return (
             <input
               type="checkbox"
-              checked={row.original.included}
+              checked={reviewPeers ? reviewById.has(row.original.id) : row.original.included}
               title={
                 rejected
                   ? "Lot Logic rejected this match automatically. You can still include it as a dealer override; valuation confidence will be reduced."
@@ -480,19 +502,21 @@ export function MarketCompsTable({
         cell: ({ row }) => (
           <div className="min-w-[120px] max-w-[190px]">
             <span className="block truncate font-semibold text-slate-700">
-              {row.original.trim || "Unavailable"}
+              {reviewById.get(row.original.id)?.resolvedTrim || row.original.trim || "Unavailable"}
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-1">
-              <span
+              {reviewPeers && <CompPowertrain comp={row.original}/>}
+              {reviewById.get(row.original.id)?.resolvedTrim&&<span title="Resolved from available configuration evidence; provider field retained in details" className="text-[9px] font-semibold text-blue-700">Trim resolved ⓘ</span>}
+              {!reviewPeers && <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ${tierTone(row.original)}`}
               >
                 {tableRelationshipLabel(row.original)}
-              </span>
-              {row.original.included && primaryIds.has(row.original.id) ? (
+              </span>}
+              {!reviewPeers && row.original.included && primaryIds.has(row.original.id) ? (
                 <span title="Close year and mileage, direct match, no capped mileage adjustment: used to set the primary price" className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-black text-emerald-800">
                   Primary pricing
                 </span>
-              ) : row.original.included && primaryCompIds.length > 0 ? (
+              ) : !reviewPeers && row.original.included && primaryCompIds.length > 0 ? (
                 <span title="Selected supporting-market context; not used to set primary price" className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold text-slate-600">
                   Market context
                 </span>
@@ -539,7 +563,7 @@ export function MarketCompsTable({
         id: "adjustedPrice",
         header: "Adjusted to Subject",
         accessorFn: (row) =>
-          calculateAdjustedCompPrice({ comp: row, targetMileage, assumptions }),
+          reviewPeers ? reviewById.get(row.id)?.price ?? 0 : calculateAdjustedCompPrice({ comp: row, targetMileage, assumptions }),
         cell: ({ row }) => {
           const mileage = calculateMileageAdjustment({
             comp: row.original,
@@ -549,7 +573,7 @@ export function MarketCompsTable({
           return (
             <div className="min-w-[100px]">
               <span className="whitespace-nowrap font-extrabold text-blue-700">
-                {formatMoney(
+                {reviewPeers ? (reviewById.has(row.original.id) ? formatMoney(Math.round(reviewById.get(row.original.id)!.price/100)*100) : "—") : formatMoney(
                   calculateAdjustedCompPrice({
                     comp: row.original,
                     targetMileage,
@@ -570,13 +594,15 @@ export function MarketCompsTable({
         },
       },
       {
-        accessorKey: "qualityScore",
+        id: "qualityScore",
+        accessorFn: comp => {const peer=reviewById.get(comp.id);return reviewPeers?(peer?(peer.close?400:peer.sameConfiguration?300:200)+comp.qualityScore/100:comp.qualityScore/100):comp.qualityScore;},
         header: "Pricing Suitability",
         cell: ({ row }) => {
           const comp = row.original;
           const rejected = comp.equivalenceTier === "reject";
           const primary = primaryIds.has(comp.id);
-          const label = rejected
+          const peer = reviewById.get(comp.id);
+          const label = reviewPeers ? (peer?.close ? "Close pricing peer" : peer ? (peer.sameConfiguration ? (peer.notes.some(n=>n.includes("not independently verified"))?"Reported configuration match":"Same configuration") : peer.classification) : "Not used in valuation") : rejected
             ? "Not suitable"
             : primary
               ? "Strong pricing peer"
@@ -585,7 +611,7 @@ export function MarketCompsTable({
                 : comp.equivalenceTier === "near"
                   ? "Related configuration"
                   : "Market context";
-          const tone = rejected
+          const tone = reviewPeers ? (peer?.close ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700") : rejected
             ? "bg-red-100 text-red-800"
             : primary
               ? "bg-emerald-100 text-emerald-800"
@@ -595,7 +621,7 @@ export function MarketCompsTable({
               <span title="Pricing relevance is based on vehicle equivalence and pricing-peer criteria. Open Details for the numerical match score and reasons." className={`inline-flex rounded-full px-2 py-1 text-[11px] font-black ${tone}`}>
                 {label}
               </span>
-              <div className="mt-1 text-[9px] font-semibold text-slate-500">Details explain why →</div>
+              <div className="mt-1 text-[9px] font-semibold text-slate-500">{reviewPeers ? (peer ? "Used in weighted estimate" : "See exclusion reason →") : "Details explain why →"}</div>
             </div>
           );
         },
@@ -611,7 +637,7 @@ export function MarketCompsTable({
         ),
       },
     ],
-    [assumptions, onToggleIncluded, targetMileage, primaryCompIds, primaryIds],
+    [assumptions, onToggleIncluded, targetMileage, primaryCompIds, primaryIds, reviewPeers, reviewById],
   );
 
   const table = useReactTable({
@@ -676,7 +702,7 @@ export function MarketCompsTable({
             ))}
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
-            {table.getRowModel().rows.map((row) => (
+            {table.getRowModel().rows.slice(0,previewRows ?? comps.length).map((row) => (
               <tr
                 key={row.id}
                 tabIndex={0}
@@ -721,13 +747,13 @@ export function MarketCompsTable({
             <div className="sticky top-0 z-20 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-5">
               <div>
                 <div className="text-[10px] font-black uppercase tracking-[0.14em] text-blue-700">
-                  MarketCheck Comparable
+                  {selectedComp.source} Comparable
                 </div>
                 <h2 className="mt-1 text-xl font-black text-slate-950">
                   {selectedComp.year} {selectedComp.model}
                 </h2>
                 <p className="mt-1 text-sm font-semibold text-slate-500">
-                  {selectedComp.trim || "Trim unavailable"}
+                  {reviewById.get(selectedComp.id)?.resolvedTrim || selectedComp.trim || "Trim unavailable"}
                 </p>
               </div>
               <button
@@ -741,8 +767,11 @@ export function MarketCompsTable({
             </div>
 
             <div className="max-h-[calc(90vh-92px)] overflow-y-auto px-6 py-5">
+              {reviewById.get(selectedComp.id)?.resolvedTrim&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs"><strong>2.0: trim resolved from configuration evidence</strong><p>Provider trim: {selectedComp.trim} · Listing: {selectedComp.marketCheckDetails?.heading}</p><p>{reviewById.get(selectedComp.id)?.notes.join(" · ")}</p></div>}
+              {reviewTrace&&<section className={`mb-4 rounded-xl border p-4 ${reviewById.has(selectedComp.id)?"border-slate-200 bg-slate-50":"border-red-200 bg-red-50"}`}><div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Actual pricing qualification</div><h3 className="mt-1 font-black">{reviewById.get(selectedComp.id)?.close?"Close pricing peer":reviewById.has(selectedComp.id)?"Directional pricing evidence":"Not used in valuation"}</h3><ul className="mt-2 space-y-1 list-disc pl-5 text-xs text-slate-700">{[...new Set([...(traceById.get(selectedComp.id)||[]),...(selectedComp.equivalenceReasons||[]).filter(r=>r!=="vehicle identity aligned")])].map(r=><li key={r}>{pricingReason(r)}</li>)}</ul></section>}
               <CompFitExplanation
                 comp={selectedComp}
+                subjectTrim={subjectTrim} pricingClose={reviewPeers?reviewById.get(selectedComp.id)?.close===true:undefined}
                 targetMileage={targetMileage}
                 assumptions={assumptions}
               />
@@ -819,7 +848,7 @@ export function MarketCompsTable({
               <section className="mt-6">
                 <h3 className="text-sm font-black text-slate-950">Market and Lot Logic</h3>
                 <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <DetailItem label="Vehicle Relationship" value={tierLabel(selectedComp)} />
+                  <DetailItem label="Original retrieval relationship" value={tierLabel(selectedComp)} />
                   <DetailItem
                     label="Identity Verification"
                     value={
@@ -831,7 +860,7 @@ export function MarketCompsTable({
                           : "Provider data"
                     }
                   />
-                  <DetailItem label="Equivalence Reasons" value={selectedComp.equivalenceReasons} />
+                  <DetailItem label="Original equivalence reasons" value={selectedComp.equivalenceReasons} />
                   <DetailItem label="Target Classification" value={selectedComp.targetClassification} />
                   <DetailItem label="Candidate Classification" value={selectedComp.candidateClassification} />
                   <DetailItem label="Dealer Days" value={selectedComp.dealerDays} />
@@ -847,10 +876,11 @@ export function MarketCompsTable({
                     }
                   />
                   <DetailItem label="Listing data completeness" value={inferredListingConfidence(selectedComp) === "High" ? "Well documented" : inferredListingConfidence(selectedComp) === "Medium" ? "Partially documented" : "Limited information"} />
-                  <DetailItem label="Included" value={selectedComp.included} />
+                  <DetailItem label="Included" value={reviewPeers ? reviewById.has(selectedComp.id) : selectedComp.included} />
+                  {reviewPeers && <DetailItem label="2.0 pricing notes" value={reviewById.get(selectedComp.id)?.notes.join("; ") || "Not used in weighted valuation"} />}
                   <DetailItem
                     label="Adjusted Value"
-                    value={formatMoney(
+                    value={reviewPeers ? (reviewById.has(selectedComp.id) ? formatMoney(reviewById.get(selectedComp.id)!.price) : "—") : formatMoney(
                       calculateAdjustedCompPrice({
                         comp: selectedComp,
                         targetMileage,
