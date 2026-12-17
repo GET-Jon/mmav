@@ -1,3 +1,4 @@
+import { adjacentYearEligibility } from "./adjacent-year";
 import { identityReasons } from "../marketcheck/identity-evidence";
 import { derivativeRelation } from "../marketcheck/model-derivative";
 /** Shadow-only asking-price estimator. Weights/uncertainty are policy assumptions, not calibrated probabilities. */
@@ -150,15 +151,17 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
     const missingTrim=genericProviderTrim(targetConfig.trim)||genericProviderTrim(candidateTrim)||!!(recoverFromGeneric&&!verifiedTrim)||/[/]|\bunknown\b/i.test(targetConfig.trim||"")||/\bunknown\b/i.test(candidateTrim||"");
     const missingEngine=!!input.cylinders&&!candidateCylinders&&targetFuel==="gasoline";
     const missingConfig=(body.unverified||missingEngine||!targetFuel||!fuel||driveRelation==="partial"||driveRelation==="unknown"||missingTrim||pickupComparison.unverified);
-    const close=identity==="direct"&&!missingConfig&&yearGap===0&&effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
+    const adjacentEligible=sameConfiguration&&!missingConfig&&!!input.bodyClass&&!body.unverified&&adjacentYearEligibility({make:input.make,model:input.model,year:input.year,trim:input.trim},{make:input.make,model:c.model,year:c.year,trim:candidateTrim});
+    const close=identity==="direct"&&!missingConfig&&(yearGap===0||adjacentEligible)&&effectiveTrimMatch&&(!derivative||derivativeExact||(derivative.same&&!derivative.badgeConflict&&trimMatch))&&Math.abs(m.mileageDelta)<=20000&&!m.capped&&m.reliability==="normal";
     trace?.({id:c.id,stage:close?"close_candidate":"directional_candidate",normalized,reasons:[
       ...resolvedNotes, ...(identity!=="direct"?["identity_not_direct"]:[]), ...(missingConfig?["configuration_unverified"]:[]), ...(body.unverified?["body_configuration_unverified"]:[]), ...(missingEngine?["engine_cylinders_unverified"]:[]), ...(pickupComparison.unverified?["confirmed_pickup_configuration_unverified",...pickupComparison.details]:[]),
-      ...(yearGap!==0?["year_not_exact"]:[]), ...(!effectiveTrimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
+      ...(adjacentEligible?["adjacent_year_same_documented_generation"]:yearGap!==0?["year_not_exact"]:[]), ...(!effectiveTrimMatch?[derivativeComparison?"provider_suffix_unverified":"trim_not_exact"]:[]),
       ...(Math.abs(m.mileageDelta)>20000?["mileage_gap_over_20000"]:[]), ...(m.capped?["mileage_capped"]:[]),
       ...(m.reliability!=="normal"?["mileage_not_normal"]:[]),
     ]});
     const notes=[identity==="direct"?"Direct identity":"Related trim/configuration",yearGap===0?"Same year":yearGap+" model year(s) away"];
     notes.push(...resolvedNotes);
+    if(adjacentEligible)notes.push("Adjacent model year in the same documented generation, without a recorded refresh boundary; year weight reduced.");
     if(missingConfig)notes.push("Configuration not fully verified");
     if(m.capped)notes.push("Mileage correction capped");
     if(!c.included)notes.push("Additional eligible candidate");
@@ -184,13 +187,13 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   if(outliers.size)result.reasons.push(outliers.size+" unusually priced close listing(s) excluded from pricing; review condition, equipment and title before relying on them.");
   const observations=entries.map(e=>e.observation);
   for(const {peer,observation} of entries){
-    if(peer.close)continue;
+    if(peer.close&&peer.yearGap===0)continue;
     const adjustments=deriveAdjustments(observation,observations,input.year,targetTrim,!!generation);
     if(adjustments?.length){
       const delta=adjustments.reduce((sum,a)=>sum+a.amount,0);
       if(!positive(peer.price+delta)||Math.abs(delta)>peer.price*.25)continue;
-      peer.price+=delta;peer.adjustments=adjustments;peer.classification="Market-adjusted";
-      peer.weight*=1.5;peer.uncertain=true;
+      peer.price+=delta;peer.adjustments=adjustments;peer.classification=peer.close?"Direct":"Market-adjusted";
+      if(!peer.close)peer.weight*=1.5;peer.uncertain=true;
       peer.notes.push(...adjustments.map(a=>a.dimension+" "+a.from+" → "+a.to+": "+(a.amount>=0?"+":"−")+"$"+Math.abs(a.amount).toLocaleString("en-US")+" ("+a.pairs+" matched pairs)"));
     }
   }
@@ -268,12 +271,12 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   result.closeCount=closeCount;result.adjustedCount=peers.filter(p=>p.classification==="Market-adjusted").length;result.count=peers.length;result.effectiveCount=Math.round(effective*10)/10;
   result.extraCount=entries.filter(e=>!e.selected).length;
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
-  result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
+  result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence; documented equivalent adjacent years may qualify at reduced weight.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
   result.reasons.push("Pricing confidence uses the close-peer cohort’s effective size, price consistency and influence on the weighted estimate. Overall asking-price dispersion is reported separately.");
   if(confidence==="Low"&&closeCount>=4)result.reasons.push("Close-peer price consistency limits confidence; review price differences rather than automatically expanding the search.");
   if(variability==="High")result.reasons.push("High broader market price variability: verify why prices differ; the full-cohort downside stress and range remain in force.");
   if(result.adjustedCount)result.reasons.push(result.adjustedCount+" listing(s) normalized with observed trim/year differences; matched asking-price evidence is not a sold-price premium. Adjusted peers remain lower-confidence than direct peers.");
-  if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year listings near the subject mileage.");
+  if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year or documented equivalent adjacent-year listings near the subject mileage.");
   if(peers.some(p=>p.uncertain))result.reasons.push("Trim, drivetrain or adjustment uncertainty reduces influence; unresolved differences are not assigned an invented dollar premium.");
   if(result.extraCount)result.reasons.push(result.extraCount+" additional eligible candidate(s), not selected in 1.0, contributed to 2.0.");
   if(rejected)result.reasons.push(rejected+" candidate row(s) excluded by identity, data, quality or dealer-selection rules.");
