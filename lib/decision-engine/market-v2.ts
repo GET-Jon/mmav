@@ -63,6 +63,24 @@ export function priceOutlierIds(peers:{id:string;price:number;close:boolean}[]) 
   const flagged=cohort.filter(p=>.6745*Math.abs(p.price-center)/mad>3.5&&Math.abs(p.price-center)/center>.2);
   return new Set(cohort.length-flagged.length>=4?flagged.map(p=>p.id):[]);
 }
+/** Directional anomalies need a stable independent close-peer anchor.
+ * Retain clusters of similarly priced listings as possible real submarkets.
+ * Thresholds are conservative initial policy, not calibrated probabilities. */
+export function directionalOutlierIds(peers:{id:string;price:number;close:boolean}[]) {
+  const anchor=peers.filter(p=>p.close&&positive(p.price));
+  if(anchor.length<4)return new Set<string>();
+  const prices=anchor.map(p=>p.price),center=robustMedian(prices);
+  if(!center||(Math.max(...prices)-Math.min(...prices))/center>.5)return new Set<string>();
+  const mad=robustMedian(prices.map(p=>Math.abs(p-center)));
+  const directional=peers.filter(p=>!p.close&&positive(p.price));
+  return new Set(directional.filter(p=>{
+    const delta=Math.abs(p.price-center);
+    if(delta/center<.40||delta<=Math.max(center*.15,3.5*mad/.6745))return false;
+    // Do not quarantine a supported alternative price cohort merely for differing
+    // from the subject. Two independent nearby observations preserve the signal.
+    return !directional.some(q=>q.id!==p.id&&Math.abs(q.price-p.price)/p.price<=.12);
+  }).map(p=>p.id));
+}
 export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void):MarketEstimate {
   const result:MarketEstimate={rangeDiagnostics:null,diagnostics:null,retail:null,low:null,high:null,median:null,confidence:"None",closeCount:0,adjustedCount:0,count:0,effectiveCount:0,extraCount:0,peers:[],reasons:[]};
   if(!Number.isInteger(input.year)||input.year<1900||!Number.isFinite(input.mileage)||input.mileage<0) {result.reasons.push("Confirm model year and mileage before pricing.");return result;}
@@ -197,11 +215,17 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       peer.notes.push(...adjustments.map(a=>a.dimension+" "+a.from+" → "+a.to+": "+(a.amount>=0?"+":"−")+"$"+Math.abs(a.amount).toLocaleString("en-US")+" ("+a.pairs+" matched pairs)"));
     }
   }
-  const peers=entries.map(e=>e.peer);
+  // Check directional anomalies after applying defensible observed adjustments.
+  // Exclude from central pricing, not from downside review or the candidate list.
+  const directionalOutliers=directionalOutlierIds(entries.map(e=>e.peer));
+  const pricingEntries=entries.filter(e=>!directionalOutliers.has(e.peer.id));
+  for(const e of entries.filter(e=>directionalOutliers.has(e.peer.id)))trace?.({id:e.peer.id,stage:"robust_outlier",reasons:["directional_price_outlier","Isolated price anomaly relative to stable close peers; retained for manual review and downside stress."]});
+  if(directionalOutliers.size)result.reasons.push(directionalOutliers.size+" isolated directional price anomaly/anomalies excluded from central pricing. Review condition, equipment and title; lower-price evidence remains in downside planning.");
+  const peers=pricingEntries.map(e=>e.peer);
   if(!peers.length){result.reasons.push("No defensible direct or related pricing evidence; do not infer a retail price.");return result;}
   // A pile of weak observations cannot drown out a meaningful close-peer cohort.
   const uncappedPeers=peers.map(p=>({...p}));
-  const rawPricePeers=[...uncappedPeers,...allEntries.filter(e=>outliers.has(e.peer.id)).map(e=>e.peer)];
+  const rawPricePeers=[...uncappedPeers,...allEntries.filter(e=>outliers.has(e.peer.id)).map(e=>e.peer),...entries.filter(e=>directionalOutliers.has(e.peer.id)).map(e=>e.peer)];
   // Cap weaker *cohorts*, even when only one strongest derivative listing exists.
   // A lone distant match does not warrant high confidence; related rows remain context.
   const derivativePeers=peers.filter(p=>p.derivativeRelevance!==undefined);
@@ -243,7 +267,7 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const closeFullSpread=closeMedian?(Math.max(...closePeers.map(p=>p.price))-Math.min(...closePeers.map(p=>p.price)))/closeMedian:null;
   const medianDivergence=closeMedian?Math.abs(median-closeMedian)/closeMedian:null;
   const variability:MarketVariability=peers.length<2?"Insufficient":
-    outliers.size>0||fullSpread>.5||spread>.2||(medianDivergence??0)>.15?"High":
+    outliers.size>0||directionalOutliers.size>0||fullSpread>.5||spread>.2||(medianDivergence??0)>.15?"High":
     fullSpread>.35||spread>.12||(medianDivergence??0)>.10?"Moderate":"Low";
   const confidence:Evidence=closeCount>=8&&closeEffective>=6&&closeWeight>=.8&&closeSpread!==null&&closeSpread<=.12&&closeFullSpread!==null&&closeFullSpread<=.35&&medianDivergence!==null&&medianDivergence<=.10?"High":
     closeCount>=4&&closeEffective>=3&&closeWeight>=.6&&closeSpread!==null&&closeSpread<=.2&&closeFullSpread!==null&&closeFullSpread<=.5&&medianDivergence!==null&&medianDivergence<=.15?"Medium":"Low";
@@ -252,11 +276,11 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const previousConfidence:Evidence=closeCount>=8&&effective>=6&&closeWeight>=.8&&spread<=.12&&fullSpread<=.35?"High":
     closeCount>=4&&effective>=3&&closeWeight>=.6&&spread<=.2&&fullSpread<=.5?"Medium":"Low";
   const stressFor=(level:Evidence)=>level==="High"?.05:level==="Medium"?.10:.15;
-  const stress=Math.max(stressFor(confidence),stressFor(previousConfidence),outliers.size?.15:0);
+  const stress=Math.max(stressFor(confidence),stressFor(previousConfidence),(outliers.size||directionalOutliers.size)?.15:0);
   result.diagnostics={closeEffectiveCount:Math.round(closeEffective*10)/10,closeWeightShare:closeWeight,closeCentralSpread:closeSpread,closeFullSpread,broadCentralSpread:spread,broadFullSpread:fullSpread,medianDivergence,variability,minimumResaleStress:stress};
   const retail=round(median*(1-discount));
   if(!positive(retail)){result.reasons.push("No usable adjusted asking-price estimate.");return result;}
-  const observedLow=round(Math.min(quantile(peers,.1),quantile(uncappedPeers,.1),quantile(rawPricePeers,.1))*(1-discount)), observedHigh=round(Math.max(quantile(peers,.9),quantile(uncappedPeers,.9),quantile(rawPricePeers,.9))*(1-discount));
+  const observedLow=round(Math.min(quantile(peers,.1),quantile(uncappedPeers,.1),quantile(rawPricePeers,.1))*(1-discount)), observedHigh=round(Math.max(quantile(peers,.9),quantile(uncappedPeers,.9),quantile(rawPricePeers.filter(p=>!directionalOutliers.has(p.id)||p.price<=median),.9))*(1-discount));
   const stressLow=round(median*(1-stress)*(1-discount)), stressHigh=round(median*(1+stress)*(1-discount));
   const cohorts=observedTrimCohorts(input,peers);
   const trimLow=cohorts.length>=2?Math.min(...cohorts.map(c=>c.retail)):null;
@@ -264,17 +288,17 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
   const sufficientSpreadEvidence=peers.length>=3&&effective>=3;
   result.rangeDiagnostics={observedLow:sufficientSpreadEvidence?observedLow:null,observedHigh:sufficientSpreadEvidence?observedHigh:null,stressLow,stressHigh,trimLow,trimHigh,trimCohortCount:cohorts.length};
   result.retail=retail;result.median=round(median);
-  result.low=Math.min(observedLow,stressLow,trimLow??Infinity);
+  result.low=Math.min(observedLow,stressLow,trimLow??Infinity,...entries.filter(e=>directionalOutliers.has(e.peer.id)&&e.peer.price<median).map(e=>round(e.peer.price*(1-discount))));
   result.high=Math.max(observedHigh,stressHigh,trimHigh??-Infinity);result.confidence=confidence;
   if(!sufficientSpreadEvidence)result.reasons.push("Too few effective listings to infer market dispersion; planning range includes policy stress, not a measured sale-price interval.");
   if(trimLow!==null&&(trimLow<Math.min(observedLow,stressLow)||trimHigh!>Math.max(observedHigh,stressHigh)))result.reasons.push("Planning range expanded to include supported unresolved trim scenarios; these are directional asking-price cohorts, not verified sale prices or trim premiums.");
   result.closeCount=closeCount;result.adjustedCount=peers.filter(p=>p.classification==="Market-adjusted").length;result.count=peers.length;result.effectiveCount=Math.round(effective*10)/10;
-  result.extraCount=entries.filter(e=>!e.selected).length;
+  result.extraCount=pricingEntries.filter(e=>!e.selected).length;
   result.peers=peers.sort((a,b)=>b.weight-a.weight||a.id.localeCompare(b.id));
   result.reasons.push("Weighted median of unique adjusted asking prices; same-year, closer-mileage and configuration-qualified direct peers carry more influence; documented equivalent adjacent years may qualify at reduced weight.", "Asking prices are not completed-sale values; range is an illustrative evidence stress band.");
   result.reasons.push("Pricing confidence uses the close-peer cohort’s effective size, price consistency and influence on the weighted estimate. Overall asking-price dispersion is reported separately.");
   if(confidence==="Low"&&closeCount>=4)result.reasons.push("Close-peer price consistency limits confidence; review price differences rather than automatically expanding the search.");
-  if(variability==="High")result.reasons.push("High broader market price variability: verify why prices differ; the full-cohort downside stress and range remain in force.");
+  if(variability==="High")result.reasons.push("High broader market price variability: verify why prices differ; downside evidence and conservative stress remain in force.");
   if(result.adjustedCount)result.reasons.push(result.adjustedCount+" listing(s) normalized with observed trim/year differences; matched asking-price evidence is not a sold-price premium. Adjusted peers remain lower-confidence than direct peers.");
   if(!closeCount)result.reasons.push("No configuration-qualified close pricing peers; estimate remains directional. Confirm exact trim and drivetrain, then seek same-year or documented equivalent adjacent-year listings near the subject mileage.");
   if(peers.some(p=>p.uncertain))result.reasons.push("Trim, drivetrain or adjustment uncertainty reduces influence; unresolved differences are not assigned an invented dollar premium.");
