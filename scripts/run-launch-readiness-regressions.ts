@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { replayReview, type ReviewInput } from "../lib/decision-engine/review-snapshot";
+import { recomputeAuthority, projectAuthority, authorityFields, sameAcquisitionSnapshot, authorityCompletionEvidence } from "../lib/decision-engine/authority";
+import { excludeSubjectVinComps } from "../lib/autodev/qualified-comps";
+import { calculateValuation } from "../lib/valuation";
 import { acquisitionReview, readSavedReview } from "../lib/decision-engine/acquisition-review";
 import { assessMarketability } from "../lib/decision-engine/marketability";
 import { compareEconomics } from "../lib/decision-engine/comparison";
@@ -22,6 +25,7 @@ assert.equal(assessMarketability(market,estimate,{soldMedian:90,historicalSoldCo
 const empty={...market,comps:[]};
 assert.equal(assessMarketability(empty,estimateMarket(empty)).label,"Insufficient timing evidence");
 assert.equal(readSavedReview(null),null);
+assert.deepEqual(authorityCompletionEvidence(null),{hasUsableValuation:false,valuationCompCount:0});
 assert.equal(readSavedReview({schema:"unrecognized",decision:{verdict:"Worth pursuing"}}),null);
 assert.equal(readSavedReview({schema:"lot-logic-acquisition-review/v1",decision:{verdict:"Worth pursuing"}}),null);
 let count=0;
@@ -39,7 +43,28 @@ for(const file of process.argv.slice(2)){
   assert.equal(replay.comparison.result.verdict,old.result.verdict);
   assert.equal(replay.marketability.historicalTypicalDays,null);
   console.log(file.split("/").at(-1),JSON.stringify(replay.marketability),saved?.decision.verdict);
+  // Replay today's client contract against the real server calculation.
+  const {comps,assumptions,...vehicle}=input.market;
+  const {valuation,...decision}=input.decision;
+  const legacyNow=calculateValuation(valuation,assumptions);
+  const decisionNow={...decision,searching:false,purchasingProfile:assumptions.purchasingProfile??null,
+    minimumProfit:assumptions.bidSettings.minimumTargetProfit,condition:{...decision.condition,riskGrade:legacyNow.riskGrade}};
+  const timing=input.timing??{activeAge:input.display.activeAge,soldMedian:input.display.soldMedian};
+  const responses=input.clarificationMode==="applied-v1" ? input.clarificationResponses : undefined;
+  const current=acquisitionReview({...vehicle,comps:excludeSubjectVinComps(comps,""),assumptions},{...decisionNow,valuation},legacyNow,null,timing,undefined,{context:input.clarificationContext,responses});
+  const expected=current.snapshot;
+  const usage=authorityCompletionEvidence(current);
+  if(usage.hasUsableValuation){assert.equal(usage.valuationCompCount,current.marketV2.count);assert.ok(current.marketV2.retail!>0);assert.ok(expected.retail!>0);}else assert.equal(usage.valuationCompCount,0);
+  const body={manualVehicle:{year:String(vehicle.year)},targetMileage:vehicle.mileage,valuationInput:valuation,
+    finalTargetOverride:decisionNow.market.manualOverride?valuation.targetResaleUsed:null,comps,assumptionsSnapshot:assumptions,
+    decisionAuthorityInput:{market:vehicle,decision:decisionNow,timing,context:input.clarificationContext,responses,expected}};
+  const authority=recomputeAuthority(JSON.parse(JSON.stringify(body))).authoritativeDecision;
+  assert.ok(sameAcquisitionSnapshot(authority.snapshot,expected));
+  const projected=projectAuthority({decision:legacyNow.decision},authority,true);
+  assert.equal(projected.decision,authority.snapshot.decision.verdict);
+  assert.equal(projected.canonical_review?.retail,authorityFields(expected).target_resale_used);
+  assert.equal(projected.canonical_review?.profit,authorityFields(expected).expected_gross_profit);
   count++;
 }
 assert.ok(count>0,"Supply frozen benchmark snapshots");
-console.log("Launch readiness checks passed: "+count+" frozen evaluator-to-saved-pipeline round trips and timing edge cases");
+console.log("Launch readiness checks passed: "+count+" frozen evaluator-to-saved-pipeline round trips, server authority parity and timing edge cases");

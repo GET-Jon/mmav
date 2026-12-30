@@ -1,5 +1,6 @@
 "use client";
 
+import { authorityEnabled, engineV2Enabled } from "@/lib/decision-engine/authority";
 import type { AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import Link from "next/link";
 import { useId, useMemo, useRef, useState } from "react";
@@ -21,6 +22,7 @@ type SavedEvaluation = {
   expected_gross_profit: number | null;
   decision: string | null;
   shadow_review?: AcquisitionSnapshot | null;
+  decision_version?: "legacy" | "v2" | "invalid";
   shadow_legacy_verdict?: string | null;
   risk_grade: string | null;
   auction_site?: string | null;
@@ -96,14 +98,14 @@ function decisionClass(decision: string | null) {
     return "bg-red-100 text-red-700";
   }
 
-  if (decision === "Watch / Stretch Only" || decision?.startsWith("Worth investigating") || decision?.startsWith("Review") || decision?.startsWith("More") || decision?.startsWith("Incomplete") || decision?.startsWith("Speculative") || decision?.startsWith("Price needed")) {
+  if (decision === "Watch / Stretch Only" || decision?.startsWith("Worth investigating") || decision?.startsWith("Review") || decision?.startsWith("More") || decision?.startsWith("Incomplete") || decision?.startsWith("Speculative") || decision?.startsWith("Price needed") || decision?.startsWith("Decision unavailable") || decision?.startsWith("Market search")) {
     return "bg-amber-100 text-amber-700";
   }
 
   return "bg-emerald-100 text-emerald-700";
 }
 
-const engineReview = process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1";
+const engineReview = engineV2Enabled();
 
 function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -150,8 +152,8 @@ function DecisionPill({ evaluation }: { evaluation: SavedEvaluation }) {
             {review.dealerFit && <div><dt className="text-xs text-slate-500">Dealer fit</dt><dd className="font-semibold">{review.dealerFit.score===null ? review.dealerFit.label : `${review.dealerFit.score}/100 · ${review.dealerFit.label}`}</dd></div>}
           </dl>
           {review.decision.nextActions.length > 0 && <div className="rounded-lg bg-slate-50 p-3"><p className="font-bold">Next steps</p><ul className="mt-1 list-disc space-y-1 pl-4">{review.decision.nextActions.map((action, index) => <li key={index}>{action}</li>)}</ul></div>}
-          <p className="border-t border-slate-100 pt-2 text-xs text-violet-700">Development only: 2.0 saved · 1.0 evaluator: {evaluation.shadow_legacy_verdict || "—"}</p>
-        </> : <p className="text-xs text-slate-500">Saved with Lot Logic 1.0 — no 2.0 review available.</p>}
+          <p className="border-t border-slate-100 pt-2 text-xs text-slate-600">{evaluation.decision_version==="v2" ? "Saved with Lot Logic 2.0" : `Development only: 2.0 saved · 1.0 evaluator: ${evaluation.shadow_legacy_verdict || "—"}`}</p>
+        </> : <p className="text-xs text-slate-500">{evaluation.decision_version==="invalid" ? "Saved decision could not be verified. Reopen the evaluation." : authorityEnabled() ? "Saved with Lot Logic 1.0. Reopen and update to save a 2.0 decision." : "Saved with Lot Logic 1.0 — no 2.0 review available."}</p>}
         <Link href={`/deals/${evaluation.id}`} className="inline-block font-semibold text-blue-700 hover:underline">Open full evaluation →</Link>
       </div>
     </dialog>

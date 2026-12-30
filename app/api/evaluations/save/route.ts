@@ -1,3 +1,4 @@
+import { authorityEnabled, authorityFields, recomputeAuthority, type AuthorityRecord } from "@/lib/decision-engine/authority";
 import { NextResponse } from "next/server";
 import { createTraceId, recordSystemEvent } from "@/lib/observability/telemetry";
 import { recordPrediction } from "@/lib/lot-logic-intelligence";
@@ -44,6 +45,8 @@ async function recordEvaluationPredictions(args: {
 }) {
   const { supabase, companyId, userId, evaluationId, body, row } = args;
   const valuation = toRecord(body.valuation);
+  const canonical = body.authoritativeDecision as AuthorityRecord | undefined;
+  const decisionFields = canonical ? authorityFields(canonical.snapshot) : null;
   const valuationInput = toRecord(body.valuationInput);
   const conditionAnalysis = toRecord(body.conditionAnalysis);
   const modelName = (process.env.AI_MODEL ?? "gemini-3.1-flash-lite")
@@ -65,14 +68,14 @@ async function recordEvaluationPredictions(args: {
     },
     auctionSite: row.auction_site,
     currentBid: toNumber(valuationInput.currentBid),
-    targetRetail: toNumber(valuationInput.targetResaleUsed),
+    targetRetail: decisionFields ? decisionFields.target_resale_used : toNumber(valuationInput.targetResaleUsed),
     riskGrade: row.risk_grade,
   };
 
   const writes: Promise<unknown>[] = [];
 
   if (
-    toNumber(valuation.safeBid) !== null ||
+    canonical || toNumber(valuation.safeBid) !== null ||
     toNumber(valuation.maxSmartBid) !== null ||
     toNumber(valuation.stretchBid) !== null
   ) {
@@ -83,19 +86,20 @@ async function recordEvaluationPredictions(args: {
         predictionType: "bid",
         subjectKey: evaluationSubjectKey("bid", make, model),
         predictedValue: {
-          safeBid: toNumber(valuation.safeBid),
-          maxSmartBid: toNumber(valuation.maxSmartBid),
-          stretchBid: toNumber(valuation.stretchBid),
-          expectedGrossProfit: toNumber(valuation.expectedGrossProfit),
-          decision: toStringOrNull(valuation.decision),
+          safeBid: decisionFields ? decisionFields.safe_bid : toNumber(valuation.safeBid),
+          maxSmartBid: decisionFields ? decisionFields.max_smart_bid : toNumber(valuation.maxSmartBid),
+          stretchBid: decisionFields ? null : toNumber(valuation.stretchBid),
+          expectedGrossProfit: decisionFields ? decisionFields.expected_gross_profit : toNumber(valuation.expectedGrossProfit),
+          decision: decisionFields ? decisionFields.decision : toStringOrNull(valuation.decision),
+          ...(canonical ? {decisionSchema:canonical.schema} : {}),
           riskGrade: toStringOrNull(valuation.riskGrade),
-          finalRetailTarget: toNumber(
+          finalRetailTarget: decisionFields ? decisionFields.target_resale_used : toNumber(
             body.finalRetailTarget ?? valuationInput.targetResaleUsed,
           ),
         },
         modelProvider: process.env.AI_PROVIDER ?? "google",
         modelName,
-        promptVersion: "evaluator-v15-intelligence-1",
+        promptVersion: canonical ? "lot-logic-authoritative-decision/v1" : "evaluator-v15-intelligence-1",
         contextSnapshot,
         createdBy: userId,
       }),
@@ -165,6 +169,23 @@ export async function POST(request: Request) {
     const supabase = await createSupabaseServerAuthClient();
     const company = await getCurrentCompanyForUser(supabase, user.id);
 
+    // The server owns this field. Reject stale/mixed clients, rather than
+    // silently saving 1.0 while the browser displayed 2.0.
+    delete body.authoritativeDecision;
+    delete body.authorityEvidence;
+    if (authorityEnabled()) {
+      try {
+        const result = recomputeAuthority(body);
+        body.authoritativeDecision = result.authoritativeDecision;
+        body.authorityEvidence = result.authorityEvidence;
+        body.valuation = result.legacy;
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid decision inputs." }, { status: 422 });
+      }
+    } else if (body.decisionAuthorityInput) {
+      return NextResponse.json({ error: "Decision engine version changed. Refresh before saving." }, { status: 409 });
+    }
+    delete body.decisionAuthorityInput;
     const id = toStringOrNull(body.id);
 
     const decodedVehicle = toRecord(body.decodedVehicle);
@@ -248,6 +269,7 @@ export async function POST(request: Request) {
         id: data.id,
         savedAt: data.updated_at,
         mode: "updated",
+        ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision} : {}),
         traceId,
       });
     }
@@ -294,6 +316,7 @@ export async function POST(request: Request) {
       id: data.id,
       savedAt: data.created_at,
       mode: "created",
+      ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision} : {}),
       traceId,
     });
   } catch (error) {

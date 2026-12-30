@@ -1,3 +1,4 @@
+import { authorityEnabled, projectAuthority } from "@/lib/decision-engine/authority";
 import { readSavedReview, type AcquisitionSnapshot } from "@/lib/decision-engine/acquisition-review";
 import { AppTopNav } from "@/components/navigation/app-top-nav";
 import { DealsPipelineTable } from "@/components/deals/deals-pipeline-table";
@@ -25,6 +26,8 @@ type SavedEvaluation = {
   expected_gross_profit: number | null;
   decision: string | null;
   shadow_review?: AcquisitionSnapshot | null;
+  authoritative_decision?: unknown;
+  decision_version?: "legacy" | "v2" | "invalid";
   shadow_legacy_verdict?: string | null;
   risk_grade: string | null;
   auction_site: string | null;
@@ -98,7 +101,7 @@ async function getSavedEvaluations(userId: string) {
         risk_grade,
         auction_site,
         created_by,
-        updated_by${process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? ",shadow_review:payload->shadowDecisionV2,shadow_legacy_verdict:payload->>shadowLegacyVerdict" : ""}
+        updated_by${authorityEnabled() ? ",authoritative_decision:payload->authoritativeDecision" : process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? ",shadow_review:payload->shadowDecisionV2,shadow_legacy_verdict:payload->>shadowLegacyVerdict" : ""}
       `,
       )
       .eq("company_id", company.companyId)
@@ -143,9 +146,12 @@ async function getSavedEvaluations(userId: string) {
   const evaluations = (evaluationsResult.data || []) as unknown as SavedEvaluation[];
 
   return {
-    evaluations: evaluations.map((evaluation) => ({
-      ...evaluation,
-      shadow_review:process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1"?readSavedReview(evaluation.shadow_review):null,
+    evaluations: evaluations.map((evaluation) => {
+      const {authoritative_decision, ...base} = evaluation;
+      const {canonical_review,...projected}=projectAuthority(base,authoritative_decision);
+      return ({
+      ...projected,
+      shadow_review:authorityEnabled()?canonical_review:process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1"?readSavedReview(evaluation.shadow_review):null,
       shadow_legacy_verdict:process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1"&&typeof evaluation.shadow_legacy_verdict==="string"?evaluation.shadow_legacy_verdict:null,
       created_by_email: evaluation.created_by
         ? userEmailById.get(evaluation.created_by) || "Unknown user"
@@ -161,7 +167,7 @@ async function getSavedEvaluations(userId: string) {
         ? userLabelById.get(evaluation.updated_by) ||
           compactUserLabelFromEmail(userEmailById.get(evaluation.updated_by))
         : null,
-    })),
+    }); }),
     companyUsers,
     error: null as string | null,
   };

@@ -8,6 +8,8 @@ import Link from "next/link";
 import { MarketClarification } from "@/components/evaluation/market-clarification";
 import type { ClarificationResponses } from "@/lib/decision-engine/clarifications";
 import { acquisitionReview } from "@/lib/decision-engine/acquisition-review";
+import { authorityEnabled, authorityCompletionEvidence, engineV2Enabled, readAuthorityRecord, sameAcquisitionSnapshot } from "@/lib/decision-engine/authority";
+import type { Assumptions } from "@/types/assumptions";
 import type { EngineInput } from "@/lib/decision-engine/v2";
 import { estimateMarket, type MarketInput, type MarketTrace } from "@/lib/decision-engine/market-v2";
 import { MIN_REVIEW_SEARCH_MARKETS, reviewSearchCoverage, pricingMarketScope } from "@/lib/decision-engine/search-coverage";
@@ -780,6 +782,8 @@ type MarketCheckApiUsage = {
 } | null;
 
 type SavedEvaluationPayload = {
+  authoritativeDecision?: unknown;
+  assumptionsSnapshot?: Assumptions;
   shadowClarification?: {scope:string;values:ClarificationResponses};
   manuallyEditedCosts?: boolean;
   marketCheckSearchMeta?: MarketCheckSearchMeta;
@@ -855,6 +859,7 @@ function deriveEvaluationStage(payload?: SavedEvaluationPayload | null): Evaluat
     return "condition";
   }
 
+  if (authorityEnabled() && readAuthorityRecord(payload.authoritativeDecision)) return "verdict";
   const hasIncludedComps = Boolean(payload.comps?.some((comp) => comp.included));
 
   return hasIncludedComps ? "verdict" : "market";
@@ -1303,8 +1308,10 @@ export function EvaluationWorkspace({
     initialSavedPayload?.selectedConditions || initialSelectedConditions,
   );
 
-  const [activeAssumptions, setActiveAssumptions] =
-    useState({ ...defaultAssumptions, regionalMarkets: [] as typeof defaultAssumptions.regionalMarkets });
+  const [savedAuthority, setSavedAuthority] = useState(() => authorityEnabled() ? readAuthorityRecord(initialSavedPayload?.authoritativeDecision) : null);
+  const frozenAssumptions = authorityEnabled() && savedAuthority ? initialSavedPayload?.assumptionsSnapshot : undefined;
+  const [activeAssumptions, setActiveAssumptions] = useState<Assumptions>(() =>
+    frozenAssumptions ?? { ...defaultAssumptions, regionalMarkets: [] });
   const [assumptionsSource, setAssumptionsSource] = useState<
     "default" | "saved"
   >("default");
@@ -1332,7 +1339,9 @@ export function EvaluationWorkspace({
         const data = await response.json();
 
         if (!cancelled && data?.assumptions) {
-          setActiveAssumptions(data.assumptions);
+          // A saved V2 result uses the assumptions under which it was saved.
+          // Dealer profile edits remain explicit actions.
+          if (!frozenAssumptions) setActiveAssumptions(data.assumptions);
           setCanEditPurchasingProfile(data.canEditPurchasingProfile === true);
           setNeedsDealershipZip(Boolean(data.needsDealershipZip));
           setDealershipProfile(data.dealershipProfile || { zip: "", websiteUrl: "" });
@@ -1439,6 +1448,7 @@ export function EvaluationWorkspace({
       const draft = JSON.parse(rawDraft);
       const continuation = readDraftContinuation(draft);
       setSavedEvaluationId(continuation.savedEvaluationId);
+      if (authorityEnabled() && continuation.savedEvaluationId) setSavedAuthority(readAuthorityRecord(draft.savedAuthority));
       setShadowAnswers(continuation.shadowClarification);
       manuallyEditedCostsRef.current = continuation.manuallyEditedCosts;
       // A cost-edit checkpoint is tab-local and survives an unexpected remount.
@@ -1699,6 +1709,7 @@ export function EvaluationWorkspace({
           compSearchImprovementStatus,
           evaluationUsageId,
           savedEvaluationId,
+          savedAuthority,
           shadowClarification: shadowAnswers,
           manuallyEditedCosts: manuallyEditedCostsRef.current,
           vin,
@@ -1741,6 +1752,7 @@ export function EvaluationWorkspace({
     activeStage,
     evaluationUsageId,
     savedEvaluationId,
+    savedAuthority,
     shadowAnswers,
     vin,
     auctionSite,
@@ -2607,6 +2619,7 @@ export function EvaluationWorkspace({
     setAutoDevDiscoveryStatus("");
     setCompSearchImprovementStatus("");
     setSavedEvaluationId(null);
+    setSavedAuthority(null);
     setSaveStatus("");
     setConditionReviewStatus("unreviewed");
     setConditionAssessments(initialConditionAssessments);
@@ -2653,6 +2666,7 @@ export function EvaluationWorkspace({
     setMarketCheckSearchMeta(null);
     setMarketCheckApiUsage(null);
     setSavedEvaluationId(null);
+    setSavedAuthority(null);
     setSaveStatus("");
     setConditionReviewStatus("unreviewed");
     setConditionAssessments(initialConditionAssessments);
@@ -3157,7 +3171,7 @@ export function EvaluationWorkspace({
             options?.searchStage === "expanded" ||
             options?.searchStage === "metro"
               ? 3
-              : process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? Math.max(MIN_REVIEW_SEARCH_MARKETS, marketCheckApiControls.minInitialRegions) : marketCheckApiControls.minInitialRegions,
+              : engineV2Enabled() ? Math.max(MIN_REVIEW_SEARCH_MARKETS, marketCheckApiControls.minInitialRegions) : marketCheckApiControls.minInitialRegions,
           includeMarketLiquidity: !options?.mergeResults,
           preferTaxonomyFallback: options?.preferTaxonomyFallback === true,
           useTaxonomyFallbackTrim: options?.useTaxonomyFallbackTrim !== false,
@@ -4273,7 +4287,8 @@ export function EvaluationWorkspace({
     try {
       // Reviewing an unpriced result is not a completed valuation and must
       // never consume a trial, monthly, or gifted evaluation credit.
-      if (compSummary.includedCount === 0) {
+      const completion = authorityEnabled() ? authorityCompletionEvidence(primaryReview) : {hasUsableValuation:compSummary.includedCount>0 && finalTargetUsed>0,valuationCompCount:compSummary.includedCount};
+      if (completion.valuationCompCount === 0) {
         trackEvent("evaluation_verdict_viewed", {
           valuation_comp_count: 0,
           comp_confidence: "Low",
@@ -4295,8 +4310,8 @@ export function EvaluationWorkspace({
           make: vehicleMake,
           model: vehicleModel,
           trim: vehicleTrim,
-          hasUsableValuation: compSummary.includedCount > 0 && finalTargetUsed > 0,
-          valuationCompCount: compSummary.includedCount,
+          hasUsableValuation: completion.hasUsableValuation,
+          valuationCompCount: completion.valuationCompCount,
         }),
       });
 
@@ -4314,8 +4329,8 @@ export function EvaluationWorkspace({
       window.dispatchEvent(new Event("lotlogic:usage-changed"));
 
       trackEvent("evaluation_verdict_viewed", {
-        valuation_comp_count: compSummary.includedCount,
-        comp_confidence: compSummary.confidence,
+        valuation_comp_count: completion.valuationCompCount,
+        comp_confidence: authorityEnabled() ? primaryReview?.marketV2.confidence ?? "None" : compSummary.confidence,
         condition_review_status: conditionReviewStatus,
         presentation_decision: presentationDecision,
       });
@@ -4388,7 +4403,17 @@ export function EvaluationWorkspace({
           notes,
           auctionUrl: "",
           auctionEndsAt: null,
-          ...(process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" ? {
+          ...(authorityEnabled() ? {
+            decisionAuthorityInput: primaryReview ? {
+              market: {...engineReviewMarket,comps:undefined,assumptions:undefined},
+              decision: {...engineReviewInput,valuation:undefined},
+              timing: engineReviewTiming,
+              context: engineReviewContext,
+              responses: engineReviewResponses,
+              expected: primaryReview.snapshot,
+            } : undefined,
+            shadowClarification:{scope:engineReviewScope,values:engineReviewResponses},
+          } : engineV2Enabled() ? {
             shadowDecisionV2: primaryReview?.snapshot,
             shadowClarification:{scope:engineReviewScope,values:engineReviewResponses},
             shadowLegacyVerdict: lotLogicLabel,
@@ -4404,6 +4429,7 @@ export function EvaluationWorkspace({
       }
 
       setSavedEvaluationId(data.id);
+      if (authorityEnabled()) setSavedAuthority(readAuthorityRecord(data.authoritativeDecision));
       setSaveStatus(
         data.mode === "updated" ? "Updated in Supabase" : "Saved to Supabase",
       );
@@ -4496,6 +4522,7 @@ export function EvaluationWorkspace({
     setFinalTargetOverride(null);
 
     setSavedEvaluationId(null);
+    setSavedAuthority(null);
     setSaveStatus("");
     setSaveLoading(false);
 
@@ -5003,6 +5030,7 @@ export function EvaluationWorkspace({
         trim: manualOverride.trim,
       }));
       setSavedEvaluationId(null);
+    setSavedAuthority(null);
       setSaveStatus("");
       setFinalTargetOverride(null);
       setVehicleStepConfirmed(true);
@@ -5044,7 +5072,7 @@ export function EvaluationWorkspace({
     });
 
     const baseline=buildDeterministicVehicleIdentityProfile(newlyDecodedVehicle);
-    if(process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW==="1" && configurationPreflight({trim:newlyDecodedVehicle.trim,drive:newlyDecodedVehicle.driveType||baseline.drivetrain,body:newlyDecodedVehicle.bodyClass}).length>0){
+    if(engineV2Enabled() && configurationPreflight({trim:newlyDecodedVehicle.trim,drive:newlyDecodedVehicle.driveType||baseline.drivetrain,body:newlyDecodedVehicle.bodyClass}).length>0){
       setInitialSearchDeferred(true);setInitialSearchApproved(false);setConfigurationDialogOpen(true);setEvaluationRunning(false);return;
     }
     await pullMarketCheckComps(newlyDecodedVehicle);
@@ -5616,7 +5644,7 @@ export function EvaluationWorkspace({
 
   const engineReviewContext={reportedFuel:decodedVehicle?.fuelType};
   const baseTrace:MarketTrace[]=[];const refinedTrace:MarketTrace[]=[];
-  const engineReviewBase=process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW==="1"&&(activeStage==="market"||activeStage==="verdict")?
+  const engineReviewBase=engineV2Enabled()&&(activeStage==="market"||activeStage==="verdict")?
     acquisitionReview(engineReviewMarket,engineReviewInput,valuation,hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,row=>baseTrace.push(row),{context:engineReviewContext}):null;
   const engineReviewScope=JSON.stringify([vin,engineReviewMarket.make,engineReviewMarket.model,engineReviewMarket.year,engineReviewMarket.mileage,engineReviewMarket.trim,engineReviewMarket.fuel,engineReviewMarket.drive,engineReviewInput.condition.status,engineReviewBase?.questions.map(q=>[q.id,q.options.map(o=>o.value)])]);
   const engineReviewResponses=shadowAnswers.scope===engineReviewScope?shadowAnswers.values:{};
@@ -5624,6 +5652,7 @@ export function EvaluationWorkspace({
     acquisitionReview(engineReviewMarket,engineReviewInput,valuation,hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,row=>refinedTrace.push(row),{context:engineReviewContext,responses:engineReviewResponses}):engineReviewBase;
 
   const primaryReview = engineReviewRefined;
+  const savedDecisionChanged = Boolean(savedAuthority && primaryReview && !sameAcquisitionSnapshot(savedAuthority.snapshot,primaryReview.snapshot));
   const primaryMarket = primaryReview?.marketV2;
   const reviewTrace=engineReviewRefined===engineReviewBase?baseTrace:refinedTrace;
   useEffect(()=>{
@@ -5789,7 +5818,7 @@ export function EvaluationWorkspace({
   const marketConfidence=primaryMarket?.confidence ?? (compSummary.includedCount ? compSummary.confidence : "None");
   const continuePrimary=marketConfidence==="High"||marketConfidence==="Medium"||sufficientPricingDepth;
   const crossCheckPending=Boolean(primaryMarket && searchCoverage.needsCrossCheck && !automaticMarketPassFinished && !compSearchHandedOff && !automaticCompSearchCompleted);
-  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && draftReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && !needsCompSearch && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && !compSearchHandedOff && !crossCheckPending && lastSearch?.status!=="failed" && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && compSummary.includedCount>0 && finalTargetUsed>0 && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
+  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && draftReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : !needsCompSearch) && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && !compSearchHandedOff && !crossCheckPending && lastSearch?.status!=="failed" && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : compSummary.includedCount>0 && finalTargetUsed>0) && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
   useEffect(()=>{
     if(!autoVerdictReady)return;
     const timer=window.setTimeout(()=>{void continueToVerdict();},850);
@@ -7597,7 +7626,7 @@ export function EvaluationWorkspace({
       ) : null}
 
       {purchasingProfileOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setPurchasingProfileOpen(false)}><div role="dialog" aria-modal="true" aria-label="Dealer profile" className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-end"><button type="button" aria-label="Close dealer profile" onClick={()=>setPurchasingProfileOpen(false)} className="rounded-full px-3 py-1 text-slate-500">✕</button></div><PurchasingPreferencesEditor initial={activeAssumptions.purchasingProfile} canEdit={canEditPurchasingProfile} onSaved={profile=>{setActiveAssumptions(previous=>({...previous,purchasingProfile:profile}));setPurchasingProfileOpen(false);}} /></div></div>}
-      {profitGoalsOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setProfitGoalsOpen(false)}><div role="dialog" aria-modal="true" aria-label="Profit goals" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-between"><h2 className="text-xl font-black">Profit Goals</h2><button type="button" aria-label="Close profit goals" onClick={()=>setProfitGoalsOpen(false)}>✕</button></div><p className="mt-2 text-sm text-slate-600">Lot Logic targets at least {money(Math.max(2500,activeAssumptions.bidSettings.minimumTargetProfit))} in gross profit and increases the target with acquisition cost. Set a higher minimum for this deal if desired.</p><div className="mt-4 rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-500">Current suggested profit target</p><strong className="text-xl">{money(expectedScenario?.requiredProfit ?? valuation.desiredProfitTarget)}</strong></div><label className="mt-4 block text-sm font-bold">Your minimum profit for this deal ($)<input type="number" min={0} step={100} value={valuationInput.targetProfit} onChange={e=>updateEvaluationField("targetProfit",Math.max(0,Number(e.target.value)||0))} className="mt-1 w-full rounded-xl border border-slate-200 p-3" /></label><p className="mt-1 text-xs text-slate-500">Enter 0 to use the automatic target. Higher targets lower the suggested purchase limit.</p><button type="button" className="mt-4 w-full rounded-xl bg-slate-950 p-3 text-sm font-bold text-white" onClick={()=>setProfitGoalsOpen(false)}>Done</button></div></div>}
+      {profitGoalsOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setProfitGoalsOpen(false)}><div role="dialog" aria-modal="true" aria-label="Profit goals" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-between"><h2 className="text-xl font-black">Profit Goals</h2><button type="button" aria-label="Close profit goals" onClick={()=>setProfitGoalsOpen(false)}>✕</button></div><p className="mt-2 text-sm text-slate-600">Lot Logic targets at least {money(Math.max(2500,activeAssumptions.bidSettings.minimumTargetProfit))} in gross profit and increases the target with acquisition cost. Set a higher minimum for this deal if desired.</p><div className="mt-4 rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-500">Current suggested profit target</p><strong className="text-xl">{primaryReview ? primaryMoney(expectedScenario?.requiredProfit) : money(valuation.desiredProfitTarget)}</strong></div><label className="mt-4 block text-sm font-bold">Your minimum profit for this deal ($)<input type="number" min={0} step={100} value={valuationInput.targetProfit} onChange={e=>updateEvaluationField("targetProfit",Math.max(0,Number(e.target.value)||0))} className="mt-1 w-full rounded-xl border border-slate-200 p-3" /></label><p className="mt-1 text-xs text-slate-500">Enter 0 to use the automatic target. Higher targets lower the suggested purchase limit.</p><button type="button" className="mt-4 w-full rounded-xl bg-slate-950 p-3 text-sm font-bold text-white" onClick={()=>setProfitGoalsOpen(false)}>Done</button></div></div>}
       {bidLogicOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 backdrop-blur-sm">
           <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -7672,7 +7701,7 @@ export function EvaluationWorkspace({
                       type="text"
                       inputMode="numeric"
                       value={formatNumberInput(
-                        finalTargetOverride ?? targetResaleUsed,
+                        finalTargetOverride ?? (primaryReview ? primaryReview.snapshot.retail ?? 0 : targetResaleUsed),
                       )}
                       onFocus={(event) => event.currentTarget.select()}
                       onChange={(event) =>
@@ -7683,8 +7712,7 @@ export function EvaluationWorkspace({
                   </div>
 
                   <p className="mt-1.5 text-right text-[10px] font-semibold leading-4 text-slate-400">
-                    Defaults to the Conservative Sale Value. Enter a different amount to
-                    override it.
+                    Defaults to the current sale estimate. Enter a different amount to override it.
                   </p>
                 </div>
               </FormRow>
@@ -7707,7 +7735,7 @@ export function EvaluationWorkspace({
                   />
                 </div>
                 <p className="mt-1 text-[10px] font-semibold leading-4 text-slate-400">
-                  Leave at $0 to use the Lot Logic automatic target: at least $2,500, scaling to roughly 20% of the pre-recon acquisition basis. Current target: {money(valuation.desiredProfitTarget)}.
+                  Leave at $0 to use the Lot Logic automatic target: at least $2,500, scaling to roughly 20% of the pre-recon acquisition basis. Current target: {primaryReview ? primaryMoney(expectedScenario?.requiredProfit) : money(valuation.desiredProfitTarget)}.
                 </p>
               </FormRow>
 
@@ -7717,7 +7745,7 @@ export function EvaluationWorkspace({
                     Suggested Bid
                   </div>
                   <div className="mt-1 text-[20px] font-extrabold tracking-[-0.025em] text-emerald-700">
-                    {suggestedBidDisplay}
+                    {primaryReview ? primaryMoney(primaryDecision?.expectedCeiling) : suggestedBidDisplay}
                   </div>
                 </div>
 
@@ -7727,14 +7755,12 @@ export function EvaluationWorkspace({
                   </div>
                   <div
                     className={`mt-1 text-lg font-black ${
-                      valuation.expectedGrossProfit >= 0
+                      (primaryReview ? primaryReview.snapshot.profit ?? 0 : valuation.expectedGrossProfit) >= 0
                         ? "text-emerald-700"
                         : "text-red-700"
                     }`}
                   >
-                    {hasEvaluationData
-                      ? money(valuation.expectedGrossProfit)
-                      : "—"}
+                    {primaryReview ? primaryMoney(primaryReview.snapshot.profit) : hasEvaluationData ? money(valuation.expectedGrossProfit) : "—"}
                   </div>
                 </div>
               </div>
@@ -8758,7 +8784,9 @@ export function EvaluationWorkspace({
                 </article>
               </section>
 
-              {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && (
+              {authorityEnabled() && savedEvaluationId && savedDecisionChanged && savedAuthority && <p role="status" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">Updated calculation — not yet saved. Pipeline still shows: {savedAuthority.snapshot.decision.verdict} · sale {primaryMoney(savedAuthority.snapshot.retail)} · profit {primaryMoney(savedAuthority.snapshot.profit)} · suggested max buy {primaryMoney(savedAuthority.snapshot.decision.expectedCeiling)}. Update Pipeline to replace the saved result.</p>}
+              {authorityEnabled() && savedEvaluationId && !savedAuthority && <p className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-600">No verified 2.0 saved result is loaded. Review the current calculation and update Pipeline to save it as 2.0.</p>}
+              {process.env.NEXT_PUBLIC_LL_ENGINE_REVIEW === "1" && !authorityEnabled() && (
                 <details className="mt-4 text-xs text-slate-500"><summary className="cursor-pointer">Development comparison &amp; benchmark export</summary>{costEditEvidenceAudit&&<p className="my-2 text-xs text-slate-500">Cost edit: {costEditEvidenceAudit.phase} · raw listings {costEditEvidenceAudit.before} → {comps.length}</p>}<EngineComparison legacy={valuation} legacyLabel={lotLogicLabel}
                   marketInput={engineReviewMarket}
                   timing={engineReviewTiming}

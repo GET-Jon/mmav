@@ -4,6 +4,11 @@
 import assert from "node:assert/strict";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { checkUsageAllowance, evaluationUsageSubject, recordUsageEvent } from "../lib/billing/usage";
+import { acquisitionReview } from "../lib/decision-engine/acquisition-review";
+import { authorityCompletionEvidence, authorityFields, projectAuthority, readAuthorityRecord } from "../lib/decision-engine/authority";
+import { calculateValuation } from "../lib/valuation";
+import { defaultAssumptions } from "../lib/assumptions";
+import type { EngineInput } from "../lib/decision-engine/v2";
 import { readDraftContinuation } from "../lib/evaluation-draft";
 
 type Row = Record<string, any>;
@@ -101,6 +106,49 @@ async function main() {
   assert.equal((await save(request(input))).status,401);
   assert.equal((await status(request({id:created.id,status:"passed"}))).status,401);
   await assert.rejects(()=>reopen({params:Promise.resolve({id:created.id})}), /NEXT_HTTP_ERROR_FALLBACK;404/);
+
+  selectUser("a");
+  const valuation={currentBid:10000,targetResaleUsed:23000,targetProfit:0,totalRiskPoints:0,
+    costs:{auctionFee:500,transport:500,recon:500,detailAdmin:500,generalRiskReserve:0,brandRiskAdd:0,titleHistoryRiskAdd:0,conditionRiskAdd:0}};
+  const legacy=calculateValuation(valuation,defaultAssumptions);
+  const market={year:2019,make:"Toyota",model:"Tacoma",mileage:50000,trim:"SR"};
+  const decision:Omit<EngineInput,"valuation">={market:{count:0,confidence:"None",manualOverride:true},
+    condition:{status:"clear",reviewed:true,materialRisk:false,riskGrade:legacy.riskGrade},searching:false,
+    purchasingProfile:defaultAssumptions.purchasingProfile??null,minimumProfit:defaultAssumptions.bidSettings.minimumTargetProfit};
+  const manualReview=acquisitionReview({...market,comps:[],assumptions:defaultAssumptions},{...decision,valuation},legacy,null);
+  const expected=manualReview.snapshot;
+  assert.deepEqual(authorityCompletionEvidence(manualReview),{hasUsableValuation:false,valuationCompCount:0});
+  const v2={...input,id:created.id,valuationInput:valuation,valuation:{...legacy,maxSmartBid:999999},comps:[],
+    assumptionsSnapshot:defaultAssumptions,finalTargetOverride:23000,decisionAuthorityInput:{market,decision,timing:{},expected}};
+  const previousAuthority=process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY;
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="1";
+  assert.equal((await save(request({...input,id:created.id}))).status,422,"stale legacy client fails closed");
+  const changed={...v2,decisionAuthorityInput:{...v2.decisionAuthorityInput,expected:{...expected,profit:999999}}};
+  assert.equal((await save(request(changed))).status,422);
+  assert.equal(rows.auction_evaluations[0].current_bid,10500,"mismatch must not write");
+  response=await save(request(v2));
+  assert.equal(response.status,200,await response.clone().text());
+  const saved=await response.json();
+  assert.deepEqual(saved.authoritativeDecision.snapshot,expected);
+  assert.deepEqual(rows.auction_evaluations[0].payload.authoritativeDecision,saved.authoritativeDecision);
+  assert.equal(rows.auction_evaluations[0].payload.decisionAuthorityInput,undefined);
+  assert.ok(rows.auction_evaluations[0].payload.authorityEvidence);
+  assert.equal(rows.auction_evaluations[0].max_smart_bid,legacy.maxSmartBid,"rollback projection remains computed legacy");
+  assert.equal(rows.auction_evaluations[0].status,"bid");
+  const projection=projectAuthority(rows.auction_evaluations[0],saved.authoritativeDecision,true);
+  assert.deepEqual(Object.fromEntries(Object.keys(authorityFields(expected)).map(k=>[k,(projection as Row)[k]])),authorityFields(expected));
+  const reopened=await reopen({params:Promise.resolve({id:created.id})});
+  assert.deepEqual(readAuthorityRecord(reopened.props.initialSavedPayload.authoritativeDecision),saved.authoritativeDecision);
+  selectUser("b");
+  assert.notEqual((await save(request(v2))).status,200);
+  selectUser("a");
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="0";
+  assert.equal((await save(request(v2))).status,409,"mixed deployment fails closed");
+  assert.equal(projectAuthority(rows.auction_evaluations[0],saved.authoritativeDecision,false).decision,legacy.decision);
+  assert.equal(projectAuthority(rows.auction_evaluations[0],null,true).decision_version,"legacy");
+  assert.equal(projectAuthority(rows.auction_evaluations[0],{schema:"broken"},true).decision_version,"invalid");
+  if(previousAuthority===undefined) delete process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY;
+  else process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY=previousAuthority;
 
   const subject=evaluationUsageSubject(input);
   const complete=(companyId:string,key:string)=>recordUsageEvent({supabase,companyId,userId:"user-"+companyId,kind:"evaluation_completed",subjectKey:key,idempotencyKey:"completed:"+key});
