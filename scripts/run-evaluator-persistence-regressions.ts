@@ -2,6 +2,7 @@
  * This does not simulate RLS, provider calls, SQL transactions or concurrent writes.
  */
 import assert from "node:assert/strict";
+import { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { checkUsageAllowance, evaluationUsageSubject, recordUsageEvent } from "../lib/billing/usage";
 import { acquisitionReview } from "../lib/decision-engine/acquisition-review";
@@ -14,7 +15,7 @@ import { readDraftContinuation } from "../lib/evaluation-draft";
 type Row = Record<string, any>;
 const rows: Record<string, Row[]> = {
   company_memberships: ["a", "b"].map(key => ({
-    user_id: "user-" + key, status: "active", company_id: key, role: "owner",
+    user_id: "user-" + key, status: "active", company_id: key, role: "company_admin",
     company: {id: key, slug: "fixture-" + key, name: key, status: "active"},
   })),
   auction_evaluations: [],
@@ -23,6 +24,8 @@ const rows: Record<string, Row[]> = {
   })),
   company_entitlements: [{company_id: "a", gifted_evaluations: 0}, {company_id: "b", gifted_evaluations: 1}],
   company_usage_events: [],
+  company_evaluation_credit_ledger: [],
+  billing_events: [],
 };
 let sequence = 0;
 class Query {
@@ -30,8 +33,10 @@ class Query {
   private updateRow?: Row;
   private insertRow?: Row;
   private max = Infinity;
+  private countOnly=false;
   constructor(private table: string) { assert.ok(rows[table], "Unexpected table " + table); }
-  select(_fields: string) { return this; }
+  select(_fields: string,options?:{count?:string;head?:boolean}) { this.countOnly=options?.count==="exact"&&options.head===true; return this; }
+  in(key:string,values:unknown[]) {this.filters.push(row=>values.includes(row[key]));return this;}
   eq(key: string, value: unknown) { this.filters.push(row=>row[key]===value); return this; }
   gte(key: string, value: string) { this.filters.push(row=>row[key]>=value); return this; }
   lt(key: string, value: string) { this.filters.push(row=>row[key]<value); return this; }
@@ -49,6 +54,7 @@ class Query {
       return {data:[newRow],error:null};
     }
     const selected=rows[this.table].filter(row=>this.filters.every(f=>f(row))).slice(0,this.max);
+    if(this.countOnly) return {data:null,error:null,count:selected.length};
     if(this.updateRow) for(const row of selected) Object.assign(row, this.updateRow);
     return {data:selected,error:null};
   }
@@ -56,18 +62,47 @@ class Query {
   async single() { const result=this.run(); return result.error ? result : result.data?.length===1 ? {data:result.data[0],error:null} : {data:null,error:{code:"PGRST116",message:"Expected one row"}}; }
   async maybeSingle() { const result=this.run(); return result.error ? result : {data:result.data?.[0]??null,error:null}; }
 }
-const supabase = {from: (table:string)=>new Query(table)} as unknown as SupabaseClient;
+// RPC behavior is separately tested in actual embedded PostgreSQL; this fixture
+// covers the TS caller, status handling, retry and endpoint integration.
+let retryOnce=false;
+const supabase = {from: (table:string)=>new Query(table),rpc:async(name:string,p:Row)=>{
+  assert.equal(name,"commit_lot_logic_evaluation_completion");
+  const company=p.p_company_id,subject=p.p_subject_key;
+  const events=rows.company_usage_events.filter(e=>e.company_id===company&&e.event_type==="evaluation_completed");
+  if(events.some(e=>e.subject_key===subject)) return {data:"already_recorded",error:null};
+  if(retryOnce){retryOnce=false;return {data:"retry",error:null};}
+  const gift=rows.company_entitlements.find(e=>e.company_id===company)!;
+  const recover=rows.company_evaluation_credit_ledger.some(e=>e.company_id===company&&e.subject_key===subject&&e.delta<0);
+  if(!recover){
+    if(p.p_recovery_only) return {data:"not_recoverable",error:null};
+    if(events.length!==p.p_expected_used||gift.gifted_evaluations!==p.p_expected_gift_balance) return {data:"retry",error:null};
+    if(p.p_use_gift){gift.gifted_evaluations--;rows.company_evaluation_credit_ledger.push({company_id:company,subject_key:subject,delta:-1});}
+  }
+  rows.company_usage_events.push({company_id:company,subject_key:subject,event_type:"evaluation_completed",units:1,idempotency_key:"evaluation_completed:"+subject,created_at:new Date().toISOString()});
+  return {data:"recorded",error:null};
+}} as unknown as SupabaseClient;
 let user: {id:string;email:string}|null = {id:"user-a",email:"a@example.invalid"};
 // Replace only external boundaries. Route and company/billing rules are real.
 function stub(path:string,exports:Record<string, unknown>) {
   const id=require.resolve(path);
   require.cache[id]={id,filename:id,loaded:true,exports} as NodeModule;
 }
+stub("../lib/supabase/server",{createSupabaseAdminClient:()=>supabase});
 stub("../lib/supabase/server-auth",{getCurrentUser:async()=>user,createSupabaseServerAuthClient:async()=>supabase});
 stub("../lib/observability/telemetry",{createTraceId:()=>"fixture-trace",recordSystemEvent:async()=>{}});
 stub("../lib/lot-logic-intelligence",{recordPrediction:async()=>{}});
 stub("../components/evaluation/evaluation-workspace",{EvaluationWorkspace:()=>null});
+const stripeCalls:{path:string;params:URLSearchParams}[]=[];
+const realStripe=require("../lib/billing/stripe") as typeof import("../lib/billing/stripe");
+stub("../lib/billing/stripe",{getBillingSiteUrl:realStripe.getBillingSiteUrl,
+  stripePost:async(path:string,params:URLSearchParams)=>{stripeCalls.push({path,params:new URLSearchParams(params)});return path==="/customers"?{id:"cus_fixture_a"}:{url:"https://fixture.invalid/stripe-session"};},
+  stripeGet:async(path:string)=>path.startsWith("/subscriptions/")?{schedule:"sub_sched_fixture"}:{status:"active",phases:[{start_date:Math.floor(Date.now()/1000)+86400,items:[{price:"price_fixture_starter"}]}]}
+});
+const {POST:checkout}=require("../app/api/billing/checkout/route") as typeof import("../app/api/billing/checkout/route");
+const {POST:portal}=require("../app/api/billing/portal/route") as typeof import("../app/api/billing/portal/route");
+const {GET:billingStatus}=require("../app/api/billing/status/route") as typeof import("../app/api/billing/status/route");
 const {POST:save}=require("../app/api/evaluations/save/route") as typeof import("../app/api/evaluations/save/route");
+const {POST:completeRoute}=require("../app/api/usage/evaluation-complete/route") as typeof import("../app/api/usage/evaluation-complete/route");
 const {PATCH:status}=require("../app/api/evaluations/status/route") as typeof import("../app/api/evaluations/status/route");
 const {default:reopen}=require("../app/deals/[id]/page") as typeof import("../app/deals/[id]/page");
 const request=(body:Row)=>new Request("http://fixture.invalid/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -175,6 +210,85 @@ async function main() {
   assert.ok("consumesGiftedEvaluation" in repeat && repeat.consumesGiftedEvaluation===false);
   assert.equal((await allowance("b","fresh")).allowed,false);
   await assert.rejects(()=>allowance("unaffiliated","fresh"),/No active company membership/);
-  console.log("Evaluator route save/status/reopen, authentication, tenant scope and trial/gift idempotency fixtures passed.");
+  // A previously unpriced saved evaluation becomes priced while on Verdict.
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="1"; selectUser("a");
+  const peers=Array.from({length:5},(_,i)=>({id:"fixture-"+i,year:2019,model:"Tacoma",trim:"SR",mileage:50000+i*100,askingPrice:23000+i*100,qualityScore:95,distance:10,included:true,source:"MarketCheck/API",equivalenceTier:"direct" as const,marketCheckDetails:{fuelType:"Gasoline",drivetrain:"RWD"}}));
+  const marketWithFuel={...market,fuel:"Gasoline",drive:"RWD"};
+  const pricedDecision={...decision,market:{count:5,confidence:"Medium" as const,manualOverride:false}};
+  const priced=acquisitionReview({...marketWithFuel,comps:peers,assumptions:defaultAssumptions},{...pricedDecision,valuation},legacy,null);
+  assert.ok(authorityCompletionEvidence(priced).hasUsableValuation);
+  const priorUnpriced={...v2,id:null,evaluationUsageId:"refinement-fixture"};
+  const unpricedResponse=await save(request(priorUnpriced));assert.equal(unpricedResponse.status,200,await unpricedResponse.clone().text());
+  const unpricedId=(await unpricedResponse.json()).id;
+  const refined={...priorUnpriced,id:unpricedId,finalTargetOverride:null,comps:peers,decisionAuthorityInput:{market:marketWithFuel,decision:pricedDecision,timing:{},expected:priced.snapshot}};
+  const forged={...refined,decisionAuthorityInput:{...refined.decisionAuthorityInput,expected:{...priced.snapshot,profit:999999}}};
+  assert.equal((await completeRoute(request(forged))).status,422);
+  assert.equal((await completeRoute(request(refined))).status,402,"exhausted trial must not unlock new priced result");
+  assert.equal((await save(request(refined))).status,402,"direct save must not bypass billing");
+  assert.equal(rows.auction_evaluations.find(r=>r.id===unpricedId)!.payload.authorityCompletion.status,"unpriced");
+  rows.company_entitlements[0].gifted_evaluations=1;retryOnce=true;
+  const confirmed=await completeRoute(request(refined));assert.equal(confirmed.status,200,await confirmed.clone().text());
+  assert.equal((await confirmed.json()).status,"recorded");
+  assert.equal(rows.company_entitlements[0].gifted_evaluations,0);
+  assert.equal((await save(request(refined))).status,200);
+  assert.equal((await completeRoute(request(refined))).status,200);
+  assert.equal(rows.company_usage_events.filter(r=>r.company_id==="a"&&r.subject_key==="evaluation:refinement-fixture").length,1);
+  assert.equal((await save(request({...refined,evaluationUsageId:"changed-subject"}))).status,409);
+  selectUser("b");assert.equal((await completeRoute(request(refined))).status,404);
+  selectUser("a");
+  const orphan={...refined,id:null,evaluationUsageId:"orphan-fixture"};
+  rows.company_evaluation_credit_ledger.push({company_id:"a",subject_key:"evaluation:orphan-fixture",delta:-1});
+  assert.equal((await completeRoute(request(orphan))).status,200,"legacy orphan recovery works even with zero balance");
+  assert.equal(rows.company_entitlements[0].gifted_evaluations,0);
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="0";
+  assert.equal((await completeRoute(request(refined))).status,409);
+  const historicalResponse=await save(request({...refined,id:null,evaluationUsageId:"historical-fixture",decisionAuthorityInput:undefined,compSummary:{includedCount:5},valuationInput:{...refined.valuationInput,targetResaleUsed:23000}}));
+  assert.equal(historicalResponse.status,200,await historicalResponse.clone().text());
+  const historicalId=(await historicalResponse.json()).id;
+  const historicalCount=rows.company_usage_events.length;
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="1";
+  const historicalBody={...refined,id:historicalId,evaluationUsageId:"historical-fixture"};
+  const historicalComplete=await completeRoute(request(historicalBody));
+  assert.equal(historicalComplete.status,200,await historicalComplete.clone().text());
+  assert.equal((await historicalComplete.json()).status,"historical");
+  assert.equal((await save(request(historicalBody))).status,200);
+  assert.equal(rows.company_usage_events.length,historicalCount);
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="0";
+  // Actual checkout/portal/status handlers with the Stripe network boundary stubbed.
+  process.env.STRIPE_SECRET_KEY="sk_test_fixture";
+  process.env.STRIPE_STARTER_PRICE_ID="price_fixture_starter";
+  process.env.STRIPE_DEALER_PRICE_ID="price_fixture_dealer";
+  process.env.STRIPE_DEALER_PRO_PRICE_ID="price_fixture_pro";
+  const checkoutRequest=(body:Row)=>new NextRequest("https://preview.fixture.invalid/api/billing/checkout",{method:"POST",body:JSON.stringify(body),headers:{"Content-Type":"application/json"}});
+  user=null;assert.equal((await checkout(checkoutRequest({planKey:"dealer"}))).status,401);
+  selectUser("a"); rows.company_memberships[0].role="user";
+  assert.equal((await checkout(checkoutRequest({planKey:"dealer"}))).status,403);
+  assert.equal((await portal(checkoutRequest({}))).status,403);
+  rows.company_memberships[0].role="company_admin";
+  assert.equal((await checkout(checkoutRequest({planKey:"not-a-plan"}))).status,400);
+  assert.equal(stripeCalls.length,0);
+  const checkoutResult=await checkout(checkoutRequest({planKey:"dealer_pro",returnTo:"/evaluate"}));
+  assert.equal(checkoutResult.status,200);
+  assert.equal(stripeCalls.length,2);
+  assert.equal(stripeCalls[0].params.get("metadata[company_id]"),"a");
+  assert.equal(stripeCalls[1].params.get("line_items[0][price]"),"price_fixture_pro");
+  assert.equal(stripeCalls[1].params.get("success_url"),"https://preview.fixture.invalid/?checkout=success");
+  assert.equal(stripeCalls[1].params.get("cancel_url"),"https://preview.fixture.invalid/?checkout=canceled");
+  assert.equal(rows.company_billing_accounts[1].stripe_customer_id,undefined);
+  Object.assign(rows.company_billing_accounts[0],{status:"unpaid",stripe_subscription_id:"sub_fixture",plan_key:"dealer"});
+  assert.equal((await checkout(checkoutRequest({planKey:"starter"}))).status,409);
+  rows.company_billing_accounts[0].status="paused";
+  assert.equal((await checkout(checkoutRequest({planKey:"starter"}))).status,409);
+  assert.equal(stripeCalls.length,2);
+  assert.equal((await portal(checkoutRequest({}))).status,200);
+  assert.equal(stripeCalls[2].params.get("customer"),"cus_fixture_a");
+  assert.equal(stripeCalls[2].params.get("return_url"),"https://preview.fixture.invalid/settings?tab=billing");
+  Object.assign(rows.company_billing_accounts[0],{status:"active",current_period_start:new Date(Date.now()-86400000).toISOString(),current_period_end:new Date(Date.now()+86400000).toISOString()});
+  const billing=await billingStatus();assert.equal(billing.status,200);
+  const details=await billing.json();assert.equal(details.pendingPlanChange.planKey,"starter");
+  assert.equal(details.company.id,"a");
+  assert.equal(details.configuredPlans.dealer_pro,true);
+  selectUser("b");const otherBilling=await billingStatus();assert.equal(otherBilling.status,200);assert.equal((await otherBilling.json()).company.id,"b");
+  console.log("Evaluator route, completion/refinement, retry, tenant scope, trial/gift idempotency, checkout and billing portal fixtures passed.");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

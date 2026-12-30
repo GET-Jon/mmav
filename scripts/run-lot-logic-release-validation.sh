@@ -39,6 +39,13 @@ done
 for name in dealer-fit-review search-coverage recommendation-v2 launch-readiness engine-review; do
   run_check "$name" "${snapshots[@]}"
 done
+printf '\n=== completion-sql ===\n'
+if node scripts/run-completion-sql-regressions.mjs; then
+  printf 'PASS: completion-sql\n'
+else
+  failures+=(completion-sql)
+  printf 'NOT PASSED: completion-sql\n' >&2
+fi
 if (( ${#failures[@]} > 0 )); then
   printf '\nRelease validation incomplete: %s\n' "${failures[*]}" >&2
   exit 1

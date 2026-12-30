@@ -79,7 +79,8 @@ export function recomputeAuthority(body: Record<string, unknown>) {
   const market:MarketInput={...request.market,comps,assumptions};
   const decision:EngineInput={...request.decision,valuation,minimumProfit:assumptions.bidSettings.minimumTargetProfit,
     purchasingProfile:assumptions.purchasingProfile??null};
-  const snapshot=acquisitionReview(market,decision,legacy,null,request.timing,undefined,{context:request.context,responses:request.responses}).snapshot;
+  const review=acquisitionReview(market,decision,legacy,null,request.timing,undefined,{context:request.context,responses:request.responses});
+  const snapshot=review.snapshot;
   if(!readAuthorityRecord({schema:AUTHORITY_SCHEMA,snapshot}) || !sameAcquisitionSnapshot(snapshot,request.expected))
     throw new Error("The server decision differs from the displayed decision. Refresh and review before saving.");
   const authoritativeDecision:AuthorityRecord={schema:AUTHORITY_SCHEMA,snapshot};
@@ -88,7 +89,7 @@ export function recomputeAuthority(body: Record<string, unknown>) {
   const {comps:_comps,assumptions:_assumptions,...marketEvidence}=market;
   const {valuation:_valuation,...decisionEvidence}=decision;
   const authorityEvidence={market:marketEvidence,decision:decisionEvidence,timing:request.timing,context:request.context,responses:request.responses};
-  return {authoritativeDecision,legacy,authorityEvidence};
+  return {authoritativeDecision,legacy,authorityEvidence,completionEvidence:authorityCompletionEvidence(review)};
 }
 
 export function authorityFields(snapshot: AcquisitionSnapshot) {

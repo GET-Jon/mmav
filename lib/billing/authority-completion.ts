@@ -1,0 +1,64 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getCurrentCompanyForUser } from "../supabase/company";
+import { checkUsageAllowance, evaluationUsageSubject, getUsageSummary } from "./usage";
+
+export class CompletionError extends Error {
+  constructor(message:string, public status:number, public code:string){super(message);}
+}
+type Evidence = {hasUsableValuation:boolean;valuationCompCount:number};
+type Body = Record<string,unknown>;
+const asRecord=(value:unknown):Body=>value && typeof value==="object" && !Array.isArray(value)?value as Body:{};
+
+/** The server derives evidence before invoking this function. The company and
+ * existing saved record are resolved from authenticated membership, never body.companyId. */
+export async function completeAuthorityEvaluation(admin:SupabaseClient,userId:string,body:Body,evidence:Evidence,expectedCompanyId?:string) {
+  const company=await getCurrentCompanyForUser(admin,userId);
+  if(expectedCompanyId && expectedCompanyId!==company.companyId) throw new CompletionError("Company context changed.",409,"COMPANY_CHANGED");
+  const rawId=typeof body.evaluationUsageId==="string"?body.evaluationUsageId.trim():"";
+  if(!/^[a-zA-Z0-9:_-]{1,120}$/.test(rawId)) throw new CompletionError("Evaluation session is missing. Reopen and retry.",422,"INVALID_SUBJECT");
+  const subjectKey=evaluationUsageSubject({evaluationUsageId:rawId});
+  // Protect existing priced evaluations created before the new metering contract,
+  // while never grandfathering an unpriced saved result.
+  if(body.id){
+    const {data,error}=await admin.from("auction_evaluations").select("id,payload,target_resale_used").eq("id",String(body.id)).eq("company_id",company.companyId).maybeSingle();
+    if(error) throw new Error(error.message);
+    if(!data) throw new CompletionError("Evaluation not found.",404,"EVALUATION_NOT_FOUND");
+    const prior=asRecord(data.payload);
+    const priorId=typeof prior.evaluationUsageId==="string"&&prior.evaluationUsageId.trim()?prior.evaluationUsageId:`saved-${data.id}`;
+    if(evaluationUsageSubject({evaluationUsageId:priorId})!==subjectKey)
+      throw new CompletionError("Evaluation session changed. Reopen and retry.",409,"SUBJECT_CHANGED");
+    const previousCompletion=asRecord(prior.authorityCompletion);
+    const count=Number(asRecord(prior.compSummary).includedCount??(Array.isArray(prior.comps)?prior.comps.filter(c=>asRecord(c).included===true).length:0));
+    if(previousCompletion.status==="historical" || (!prior.authoritativeDecision && !prior.authorityCompletion && count>0 && Number(data.target_resale_used)>0))
+      return {status:"historical" as const,subjectKey};
+  }
+  if(!evidence.hasUsableValuation) return {status:"unpriced" as const,subjectKey};
+  // Snapshot total event rows before policy calculation. Even if another subject
+  // spends the last plan credit before our RPC, the CAS forces re-evaluation.
+  for(let attempt=0;attempt<3;attempt++){
+    const {count,error}=await admin.from("company_usage_events").select("id",{count:"exact",head:true})
+      .eq("company_id",company.companyId).eq("event_type","evaluation_completed");
+    if(error || count===null) throw new Error(error?.message||"Usage count unavailable.");
+    const checkedAt=Date.now();
+    const allowance=await checkUsageAllowance({supabase:admin,userId,kind:"evaluation_completed",subjectKey});
+    if(allowance.summary.company.companyId!==company.companyId) throw new CompletionError("Company context changed.",409,"COMPANY_CHANGED");
+    const deadlines=[allowance.summary.trialEndsAt,allowance.summary.paidUsageWindow.end,
+      allowance.summary.postCancelStartsAt,allowance.summary.postCancelExpiresAt]
+      .map(v=>v?Date.parse(v):NaN).filter(v=>Number.isFinite(v)&&v>checkedAt);
+    const {data,error:commitError}=await admin.rpc("commit_lot_logic_evaluation_completion",{
+      p_company_id:company.companyId,p_user_id:userId,p_subject_key:subjectKey,
+      p_expected_used:count,p_expected_billing_updated_at:allowance.summary.billingRevision,
+      p_expected_gift_balance:allowance.summary.giftedEvaluations,
+      p_valid_until:deadlines.length?new Date(Math.min(...deadlines)).toISOString():null,
+      p_use_gift:allowance.allowed&&"consumesGiftedEvaluation" in allowance&&allowance.consumesGiftedEvaluation===true,
+      p_recovery_only:!allowance.allowed,p_comp_count:evidence.valuationCompCount,
+    });
+    if(commitError) throw new Error(commitError.message);
+    if(data==="recorded"||data==="already_recorded") return {status:"recorded" as const,subjectKey};
+    if(data==="forbidden") throw new CompletionError("Evaluation access unavailable.",403,"FORBIDDEN");
+    if(data==="not_recoverable"&&!allowance.allowed) throw new CompletionError(allowance.message,allowance.status,allowance.code);
+    if(data!=="retry") throw new Error("Unexpected completion response.");
+  }
+  throw new CompletionError("Usage changed while confirming this evaluation. Please retry.",409,"USAGE_CHANGED");
+}
+export {getUsageSummary};

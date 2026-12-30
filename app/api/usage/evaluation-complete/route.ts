@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { authorityEnabled, recomputeAuthority } from "@/lib/decision-engine/authority";
+import { completeAuthorityEvaluation, CompletionError, getUsageSummary } from "@/lib/billing/authority-completion";
 
 import {
   checkUsageAllowance,
@@ -15,7 +17,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = (await request.json()) as Record<string,unknown> & {
       vin?: unknown;
       year?: unknown;
       make?: unknown;
@@ -26,6 +28,15 @@ export async function POST(request: Request) {
       valuationCompCount?: number;
     };
 
+    if(authorityEnabled()){
+      let evidence;
+      try {evidence=recomputeAuthority(body).completionEvidence;}
+      catch(error){return NextResponse.json({error:error instanceof Error?error.message:"Invalid 2.0 evaluation.",counted:false},{status:422});}
+      const admin=createSupabaseAdminClient();
+      const completion=await completeAuthorityEvaluation(admin,user.id,body,evidence);
+      return NextResponse.json({counted:completion.status==="recorded",...completion,usage:await getUsageSummary(admin,user.id)});
+    }
+    if(body.decisionAuthorityInput) return NextResponse.json({error:"Decision engine version changed. Refresh before continuing."},{status:409});
     if (!body.hasUsableValuation || Number(body.valuationCompCount || 0) < 1) {
       return NextResponse.json(
         {
@@ -106,6 +117,7 @@ export async function POST(request: Request) {
       usage: await getUsageSummaryAfter(admin, user.id),
     });
   } catch (error) {
+    if(error instanceof CompletionError) return NextResponse.json({error:error.message,code:error.code,counted:false},{status:error.status});
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Usage could not be recorded." },
       { status: 500 },

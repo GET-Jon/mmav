@@ -783,6 +783,7 @@ type MarketCheckApiUsage = {
 
 type SavedEvaluationPayload = {
   authoritativeDecision?: unknown;
+  authorityCompletion?: {status:"recorded"|"historical"|"unpriced";subjectKey:string};
   assumptionsSnapshot?: Assumptions;
   shadowClarification?: {scope:string;values:ClarificationResponses};
   manuallyEditedCosts?: boolean;
@@ -894,6 +895,8 @@ export function EvaluationWorkspace({
     initialSavedPayload?.evaluationUsageId ||
       (initialSavedEvaluationId ? `saved-${initialSavedEvaluationId}` : ""),
   );
+
+  const [completionConfirmedFor,setCompletionConfirmedFor]=useState(() => authorityEnabled() && ["recorded","historical"].includes(initialSavedPayload?.authorityCompletion?.status??"") ? evaluationUsageId : "");
 
   const [vin, setVin] = useState(
     initialSavedPayload?.vin || initialSavedPayload?.decodedVehicle?.vin || "",
@@ -1447,6 +1450,7 @@ export function EvaluationWorkspace({
 
       const draft = JSON.parse(rawDraft);
       const continuation = readDraftContinuation(draft);
+      if(authorityEnabled() && typeof draft.completionConfirmedFor==="string" && draft.completionConfirmedFor===draft.evaluationUsageId) setCompletionConfirmedFor(draft.completionConfirmedFor);
       setSavedEvaluationId(continuation.savedEvaluationId);
       if (authorityEnabled() && continuation.savedEvaluationId) setSavedAuthority(readAuthorityRecord(draft.savedAuthority));
       setShadowAnswers(continuation.shadowClarification);
@@ -1708,6 +1712,7 @@ export function EvaluationWorkspace({
           autoDevDiscoveryStatus,
           compSearchImprovementStatus,
           evaluationUsageId,
+          completionConfirmedFor,
           savedEvaluationId,
           savedAuthority,
           shadowClarification: shadowAnswers,
@@ -1751,6 +1756,7 @@ export function EvaluationWorkspace({
   }, [
     activeStage,
     evaluationUsageId,
+    completionConfirmedFor,
     savedEvaluationId,
     savedAuthority,
     shadowAnswers,
@@ -4277,6 +4283,16 @@ export function EvaluationWorkspace({
     setConditionReviewStatus("issues");
   }
 
+  function authorityRequestBody(){
+    return {id:savedEvaluationId,evaluationUsageId,vin,decodedVehicle,manualVehicle,targetMileage,finalTargetOverride,valuationInput,comps,
+      assumptionsSnapshot:activeAssumptions,
+      decisionAuthorityInput:primaryReview?{
+        market:{...engineReviewMarket,comps:undefined,assumptions:undefined},
+        decision:{...engineReviewInput,valuation:undefined},
+        timing:engineReviewTiming,context:engineReviewContext,responses:engineReviewResponses,expected:primaryReview.snapshot,
+      }:undefined};
+  }
+
   async function continueToVerdict() {
     setAutoVerdictArmed(false);
     if (verdictTransitioning || evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading) return;
@@ -4303,7 +4319,7 @@ export function EvaluationWorkspace({
       const response = await fetch("/api/usage/evaluation-complete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(authorityEnabled()?authorityRequestBody():{
           evaluationUsageId,
           vin,
           year: vehicleYear,
@@ -4318,12 +4334,17 @@ export function EvaluationWorkspace({
       const payload = (await response.json()) as {
         error?: string;
         code?: string;
+        status?: string;
       };
 
       if (!response.ok) {
         throw new Error(payload.error || "This evaluation cannot continue yet.");
       }
 
+      if(authorityEnabled()){
+        if(payload.status!=="recorded"&&payload.status!=="historical") throw new Error("The current evidence could not be confirmed. Review and try again.");
+        setCompletionConfirmedFor(evaluationUsageId);
+      }
       // Usage is recorded server-side on priced Verdict only. Refresh all
       // billing indicators immediately instead of waiting for focus/reload.
       window.dispatchEvent(new Event("lotlogic:usage-changed"));
@@ -4404,14 +4425,7 @@ export function EvaluationWorkspace({
           auctionUrl: "",
           auctionEndsAt: null,
           ...(authorityEnabled() ? {
-            decisionAuthorityInput: primaryReview ? {
-              market: {...engineReviewMarket,comps:undefined,assumptions:undefined},
-              decision: {...engineReviewInput,valuation:undefined},
-              timing: engineReviewTiming,
-              context: engineReviewContext,
-              responses: engineReviewResponses,
-              expected: primaryReview.snapshot,
-            } : undefined,
+            decisionAuthorityInput:authorityRequestBody().decisionAuthorityInput,
             shadowClarification:{scope:engineReviewScope,values:engineReviewResponses},
           } : engineV2Enabled() ? {
             shadowDecisionV2: primaryReview?.snapshot,
@@ -4429,9 +4443,12 @@ export function EvaluationWorkspace({
       }
 
       setSavedEvaluationId(data.id);
-      if (authorityEnabled()) setSavedAuthority(readAuthorityRecord(data.authoritativeDecision));
+      if (authorityEnabled()) {
+        setSavedAuthority(readAuthorityRecord(data.authoritativeDecision));
+        if(["recorded","historical"].includes(data.authorityCompletion?.status)) {setCompletionConfirmedFor(evaluationUsageId);window.dispatchEvent(new Event("lotlogic:usage-changed"));}
+      }
       setSaveStatus(
-        data.mode === "updated" ? "Updated in Supabase" : "Saved to Supabase",
+        data.mode === "updated" ? "Updated in Pipeline" : "Saved to Pipeline",
       );
       trackEvent("evaluation_saved_to_pipeline", {
         save_mode: data.mode === "updated" ? "updated" : "created",
@@ -5652,6 +5669,7 @@ export function EvaluationWorkspace({
     acquisitionReview(engineReviewMarket,engineReviewInput,valuation,hasEvaluationData&&!needsCompSearch?profitabilityScore:null,engineReviewTiming,row=>refinedTrace.push(row),{context:engineReviewContext,responses:engineReviewResponses}):engineReviewBase;
 
   const primaryReview = engineReviewRefined;
+  const completionRequired=authorityEnabled() && authorityCompletionEvidence(primaryReview).hasUsableValuation && completionConfirmedFor!==evaluationUsageId;
   const savedDecisionChanged = Boolean(savedAuthority && primaryReview && !sameAcquisitionSnapshot(savedAuthority.snapshot,primaryReview.snapshot));
   const primaryMarket = primaryReview?.marketV2;
   const reviewTrace=engineReviewRefined===engineReviewBase?baseTrace:refinedTrace;
@@ -8650,7 +8668,14 @@ export function EvaluationWorkspace({
             </section>
           ) : null}
 
-          {activeStage === "verdict" ? (
+          {activeStage === "verdict" && completionRequired ? (
+            <section className="mt-4 rounded-2xl border border-blue-200 bg-white p-5">
+              <h2 className="font-black text-slate-950">Market evidence found</h2>
+              <p className="mt-2 text-sm text-slate-600">Confirm the priced evaluation to see the updated Verdict. An evaluation that has already been completed will not use another credit.</p>
+              {usageLimitMessage && <p className="mt-2 text-sm font-semibold text-red-700" role="alert">{usageLimitMessage} <Link className="underline" href="/settings?tab=billing">View Billing</Link></p>}
+              <div className="mt-4 flex gap-3"><button type="button" disabled={verdictTransitioning} onClick={()=>void continueToVerdict()} className="rounded-xl bg-blue-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">{verdictTransitioning?"Confirming…":"Continue to Verdict"}</button><button type="button" onClick={()=>setActiveStage("market")} className="rounded-xl border px-4 py-3 text-sm font-bold">Return to Market</button></div>
+            </section>
+          ) : activeStage === "verdict" ? (
             <>
               {(primaryReview ? primaryReview.snapshot.retail === null : compSummary.includedCount === 0) ? (
                 <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-950" role="status">
@@ -8768,6 +8793,7 @@ export function EvaluationWorkspace({
                     >
                       {saveLoading ? "Saving..." : savedEvaluationId ? "Update Pipeline" : "Save to Pipeline"}
                     </button>
+                    {saveStatus && <p role="status" className="mt-2 text-xs text-slate-600">{saveStatus}</p>}
                     <button type="button" onClick={() => setWhyLotLogicOpen(true)} className="mx-auto mt-3 block text-xs font-extrabold text-blue-700 hover:text-blue-900">View Decision Details →</button>
                   </div>
                 </article>

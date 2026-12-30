@@ -55,10 +55,12 @@ No paid listing, VIN or AI provider calls are needed for these offline checks. N
 From an installed checkout (Node 24, `npm ci`), pass the existing private export JSON paths, not live API keys:
 
 ```sh
-bash scripts/run-lot-logic-release-validation.sh /absolute/private/path/*.json
+npm install --prefix /absolute/path/to/ll-validation-tools --no-save --ignore-scripts @electric-sql/pglite@0.3.14
+LOT_LOGIC_PGLITE_PATH=/absolute/path/to/ll-validation-tools/node_modules/@electric-sql/pglite/dist/index.js \
+  bash scripts/run-lot-logic-release-validation.sh /absolute/private/path/*.json
 ```
 
-This wraps 17 regression runners, continues through failures and exits nonzero if any check is not passed. It does not replace browser, hosted or database tests. It uses pinned tsx 4.20.6; in constrained execution environments the official installed tsx loader can be passed via `LOT_LOGIC_TSX_LOADER`. Keep raw replay logs and data private.
+This wraps 18 regression runners (17 TypeScript checks and an embedded PostgreSQL migration check), continues through failures and exits nonzero if any check is not passed. It does not replace browser, hosted or database tests. It uses pinned tsx 4.20.6; in constrained execution environments the official installed tsx loader can be passed via `LOT_LOGIC_TSX_LOADER`. Keep raw replay logs and data private.
 
 For full build verification use the repository's CI commands in a disposable checkout, record tracked diffs before/after `npm run prebuild`, and do not stage generated changes. Do not run a hosted deploy to test offline assertions.
 
@@ -82,3 +84,22 @@ Implementer records exact commit and checks; independent reviewer examines chang
 - All 21 private historical captures reproduced client/server snapshot parity under the current request/purchasing-profile contract, and projected the exact stored 2.0 retail/profit/verdict. These are historical inputs, not new market validation or browser tests.
 - Full offline gate remained 16/17; regional sensitivity still lacks a qualifying four-close-peer regional cohort. Final postprebuild TypeScript check and production compilation with authority flag enabled passed. All 36 unrelated prebuild worktree mutations were discarded. No provider calls or deployment required.
 - The physical schema is unchanged. Other shared products and SQL consumers (including Inventory handoff) continue reading compatibility columns by design and are out of scope. Real PostgREST JSON projection, browser acceptance of reopen and edits, evidence integrity, billing transitions, and flag-enabled preview isolation are mandatory before release. A rollback to 1.0 is a flag-off rebuild; existing canonical payloads are retained until an evaluation is explicitly re-saved under 1.0.
+
+## December 30 — Commercial readiness candidate
+
+**Scope:** Lot Logic evaluator only; no changes to Garage Logic, inventory or Motor Match. No deployment, production database access, migration application, Stripe transaction or listing/VIN/AI provider request.
+
+- The 2.0 completion endpoint recomputes the server decision and uses the same qualifying market evidence as persistence. Refining an unpriced result requires a successful completion confirmation before exposing the updated Verdict. Direct save cannot bypass the allowance. Manual-only and unpriced results do not consume a credit. Already priced historical 1.0 records and previously completed subjects can reopen without another charge; formerly unpriced records cannot use the historical exemption.
+- Candidate migration `20261230000100_lot_logic_completion_transaction.sql` adds a service-role-only completion RPC. It checks active membership, serializes the authority completion path per company, verifies a fresh usage/billing/gift snapshot, records the credit debit and usage event atomically, and recovers prior orphan gifted redemptions without a second debit. The existing allowance policy remains in trusted server code.
+- The checkout handler rejects invalid plan input and refuses to create a second subscription when an existing Stripe subscription is unpaid or paused. The existing billing portal remains the management route.
+- Actual handler fixtures exercise unpriced-to-priced transition, forged decision rejection, exhausted trial/direct save, retry, historical priced reopening, gifted-credit idempotency, foreign company denial, checkout/portal/status and scheduled downgrade. Stripe and PostgREST are stubbed; there are no actual external purchases.
+- An embedded PostgreSQL test runs the actual billing, usage, gift and candidate migration SQL, checking permissions, stale snapshot rejection, idempotency, cross-company membership, orphan recovery and transactional rollback on a deliberately failed usage insert. This is not independent concurrent sessions, deployed RLS or a hosted database.
+
+**Activation prerequisite:** apply and verify the candidate migration only in a genuinely isolated validation database before enabling the authority flag in a matching build. Do not mix legacy metering writers and authority-mode writers sharing the same company database during validation/activation; the old writer does not take the new lock. The migration has not been applied remotely. The 1.0 path is still the default.
+
+**Offline result:** 17 of 18 suites passed against 21 private historical exports. The existing search-coverage gate remains incomplete because the regional four-close-peer minimum was not met. The postprebuild TypeScript check and authority-enabled production build passed; unrelated generated changes were discarded.
+
+**Remaining release blockers**
+- Independent review and isolated authenticated desktop/mobile smoke tests: registration, onboarding/dealer profile, payment selection, Stripe test-mode checkout/webhook/portal and subscription changes, saved-record refresh, edits and pipeline.
+- Real PostgreSQL RLS and multi-connection quota/credit concurrency (including webhook changes), checkout session races before a webhook, low-balance and failure/retry testing; inspect existing provider-evidence trust boundary (server recomputation does not authenticate upstream raw data or independently verify a newly supplied session ID).
+- Missing qualified geographic replay cohort; reconcile #46 with main, confirm rollback and preview isolation, and resolve existing shared prebuild drift without staging out-of-scope mutations. Exact reviewed candidate SHA and explicit release-owner approval are required.

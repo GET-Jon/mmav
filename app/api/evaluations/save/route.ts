@@ -1,3 +1,5 @@
+import { completeAuthorityEvaluation, CompletionError } from "@/lib/billing/authority-completion";
+import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { authorityEnabled, authorityFields, recomputeAuthority, type AuthorityRecord } from "@/lib/decision-engine/authority";
 import { NextResponse } from "next/server";
 import { createTraceId, recordSystemEvent } from "@/lib/observability/telemetry";
@@ -173,15 +175,20 @@ export async function POST(request: Request) {
     // silently saving 1.0 while the browser displayed 2.0.
     delete body.authoritativeDecision;
     delete body.authorityEvidence;
+    delete body.authorityCompletion;
     if (authorityEnabled()) {
+      let result;
       try {
-        const result = recomputeAuthority(body);
+        result = recomputeAuthority(body);
         body.authoritativeDecision = result.authoritativeDecision;
         body.authorityEvidence = result.authorityEvidence;
         body.valuation = result.legacy;
       } catch (error) {
         return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid decision inputs." }, { status: 422 });
       }
+      // Enforce the same completion gate even when a priced result was refined
+      // from an unpriced Verdict or the browser skipped the transition.
+      body.authorityCompletion=await completeAuthorityEvaluation(createSupabaseAdminClient(),user.id,body,result.completionEvidence,company.companyId);
     } else if (body.decisionAuthorityInput) {
       return NextResponse.json({ error: "Decision engine version changed. Refresh before saving." }, { status: 409 });
     }
@@ -269,7 +276,7 @@ export async function POST(request: Request) {
         id: data.id,
         savedAt: data.updated_at,
         mode: "updated",
-        ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision} : {}),
+        ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision,authorityCompletion:body.authorityCompletion} : {}),
         traceId,
       });
     }
@@ -316,10 +323,11 @@ export async function POST(request: Request) {
       id: data.id,
       savedAt: data.created_at,
       mode: "created",
-      ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision} : {}),
+      ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision,authorityCompletion:body.authorityCompletion} : {}),
       traceId,
     });
   } catch (error) {
+    if(error instanceof CompletionError) return NextResponse.json({error:error.message,code:error.code},{status:error.status});
     await recordSystemEvent({
       traceId,
       subsystem: "evaluator",
