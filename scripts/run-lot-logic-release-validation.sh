@@ -33,7 +33,7 @@ run_check() {
     printf 'NOT PASSED: %s\n' "$name" >&2
   fi
 }
-for name in comp decision-engine-v2 market-evidence market-v2 identity-evidence verdict-evidence market-search-response billing-period initial-checkout post-cancel subscription-event; do
+for name in comp decision-engine-v2 market-evidence market-v2 identity-evidence verdict-evidence evaluator-persistence market-search-response billing-period initial-checkout post-cancel subscription-event; do
   run_check "$name"
 done
 for name in dealer-fit-review search-coverage recommendation-v2 launch-readiness engine-review; do

@@ -1,3 +1,5 @@
+import type { VinDecodeResult } from "../types/vin";
+
 // The legacy global key is intentionally not read: it may belong to another user.
 export const evaluationDraftStorageKey = "mmav:evaluationDraft:v1";
 
@@ -12,7 +14,7 @@ type EvidenceIdentity = {
   evaluationUsageId?: string;
   vin?: string;
   targetMileage?: number;
-  decodedVehicle?: { vin?: string; year?: string; make?: string; model?: string; trim?: string; driveType?: string; fuelType?: string; engineCylinders?: string; bodyClass?: string } | null;
+  decodedVehicle?: Partial<VinDecodeResult> | null;
 };
 
 /** Recovery is deliberately limited to the same VIN-based evaluation and mileage.
@@ -27,7 +29,11 @@ export function verdictEvidenceScope(value: EvidenceIdentity): string | null {
       !decoded.make || !decoded.model) return null;
   return JSON.stringify([value.evaluationUsageId, vin, value.targetMileage,
     normalize(decoded.year), normalize(decoded.make), normalize(decoded.model), normalize(decoded.trim),
-    normalize(decoded.driveType), normalize(decoded.fuelType), normalize(decoded.engineCylinders), normalize(decoded.bodyClass)]);
+    normalize(decoded.driveType), normalize(decoded.fuelType), normalize(decoded.engineCylinders), normalize(decoded.bodyClass),
+    normalize(decoded.secondaryFuel), normalize(decoded.electrificationLevel),
+    normalize(decoded.dealerConfirmedConfiguration?.trim), normalize(decoded.dealerConfirmedConfiguration?.drivetrain),
+    normalize(decoded.dealerConfirmedConfiguration?.cylinders), normalize(decoded.dealerConfirmedConfiguration?.cab),
+    normalize(decoded.dealerConfirmedConfiguration?.bed)]);
 }
 
 export function shouldRecoverVerdictEvidence(
@@ -39,4 +45,19 @@ export function shouldRecoverVerdictEvidence(
 ): boolean {
   return stage === "verdict" && !searching && candidateCount === 0 &&
     checkpointScope !== null && checkpointScope === currentScope;
+}
+
+/** Optional fields keep pre-existing drafts and saved evaluations readable. */
+export function readDraftContinuation(value: unknown) {
+  const draft = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const answer = draft.shadowClarification;
+  const clarification = answer && typeof answer === "object" ? answer as Record<string, unknown> : {};
+  const entries = clarification.values && typeof clarification.values === "object" && !Array.isArray(clarification.values)
+    ? Object.entries(clarification.values).filter((entry): entry is [string, string] => typeof entry[1] === "string")
+    : [];
+  return {
+    savedEvaluationId: typeof draft.savedEvaluationId === "string" && /^[0-9a-f-]{36}$/i.test(draft.savedEvaluationId) ? draft.savedEvaluationId : null,
+    shadowClarification: { scope: typeof clarification.scope === "string" ? clarification.scope : "", values: Object.fromEntries(entries) },
+    manuallyEditedCosts: draft.manuallyEditedCosts === true,
+  };
 }

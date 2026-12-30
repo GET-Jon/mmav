@@ -174,7 +174,8 @@ export async function POST(request: Request) {
 
     const row: JsonRecord = {
       company_id: company.companyId,
-      status: toStringOrNull(body.status) ?? "watching",
+      // Pipeline status has its own endpoint; a routine re-save must not reset it.
+      ...(!id ? { status: "watching" } : {}),
 
       vin: toStringOrNull(decodedVehicle.vin ?? body.vin),
       vehicle_title: toStringOrNull(body.vehicleTitle),

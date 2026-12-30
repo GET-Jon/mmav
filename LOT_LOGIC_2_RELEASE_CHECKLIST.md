@@ -26,6 +26,17 @@ Replayed 21 historical exports locally, covering the BMW, Toyota, Tesla and othe
 
 No paid listing, VIN or AI provider calls are needed for these offline checks. No production database was accessed. Changes in replayed output versus previously captured output must be reviewed against policy and evidence, not automatically accepted as improvement.
 
+## December 30 — persistence and tenant-scope follow-up
+
+- A routine evaluator re-save no longer resets the pipeline status to Watching. Status changes continue through the existing status endpoint; new records start at Watching.
+- The authenticated user-scoped draft now persists the saved evaluation ID, scoped clarification responses and manual-cost guard. A normal refresh no longer turns a previously saved evaluation into a new unsaved evaluation. Older drafts without these optional fields still load; this is not a concurrent-save idempotency guarantee.
+- Saved evaluations now retain the resolved vehicle identity, search coverage and market timing/liquidity summary. Reopening a saved evaluation does not start the automatic improvement pass; deliberate search actions remain available. Historical payloads lacking these fields do not acquire fabricated evidence. This does not freeze dealer assumptions or make the legacy persisted columns V2-authoritative.
+- VIN-based cost-edit recovery now requires matching confirmed cab, bed, trim, drivetrain, cylinders and secondary fuel/electrification as well as the previous identity and mileage scope. Old transient checkpoints are intentionally not eligible. Manual/non-VIN checkpoint recovery remains unsupported.
+- New deterministic tests exercise the actual save, status and saved-page handlers (external auth, telemetry and PostgREST boundaries replaced with synthetic fixtures) plus actual billing allowance/usage functions. They cover cross-company read/update denial, anonymous requests, re-save after draft restoration preserving the pipeline row/status, saved timing/clarification payload, exhausted trial re-open, tenant-scoped idempotency and final gifted-credit re-open. Synthetic redemption simulates the result of the SQL RPC; it does not validate RLS, database concurrency, gifted redemption atomicity, actual Stripe, or browser state transitions.
+- Rerun: 16 of 17 offline suites passed with the same 21 historical exports; the geographic sensitivity gate remains insufficient for the existing four-close-peer minimum. Local postprebuild TypeScript check and production compilation both passed. Prebuild again changed 36 tracked shared files; all generated worktree changes were discarded. No listing/VIN/AI calls or production writes. No deployment.
+
+**Remaining before approval:** real browser refresh and edit-state acceptance, older records, save/reopen against isolated authenticated DB including RLS, checkout/credit concurrency and gift/usage partial-failure recovery, and agreement on authoritative V2 persisted fields. Do not promote this branch directly to production.
+
 ## Acceptance checklist
 
 - [x] Recover existing private evaluator export inputs and pin the review branch baseline.
@@ -47,7 +58,7 @@ From an installed checkout (Node 24, `npm ci`), pass the existing private export
 bash scripts/run-lot-logic-release-validation.sh /absolute/private/path/*.json
 ```
 
-This wraps the existing 16 regression runners, continues through failures and exits nonzero if any check is not passed. It does not replace browser, hosted or database tests. It uses pinned tsx 4.20.6; in constrained execution environments the official installed tsx loader can be passed via `LOT_LOGIC_TSX_LOADER`. Keep raw replay logs and data private.
+This wraps 17 regression runners, continues through failures and exits nonzero if any check is not passed. It does not replace browser, hosted or database tests. It uses pinned tsx 4.20.6; in constrained execution environments the official installed tsx loader can be passed via `LOT_LOGIC_TSX_LOADER`. Keep raw replay logs and data private.
 
 For full build verification use the repository's CI commands in a disposable checkout, record tracked diffs before/after `npm run prebuild`, and do not stage generated changes. Do not run a hosted deploy to test offline assertions.
 

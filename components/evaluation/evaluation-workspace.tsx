@@ -63,7 +63,7 @@ import type {
   ConditionAnalysisIssue,
 } from "@/lib/ai/condition-analysis-types";
 
-import { evaluationDraftStorageKeyForUser, verdictEvidenceScope, shouldRecoverVerdictEvidence } from "@/lib/evaluation-draft";
+import { evaluationDraftStorageKeyForUser, verdictEvidenceScope, shouldRecoverVerdictEvidence, readDraftContinuation } from "@/lib/evaluation-draft";
 
 const initialTargetMileage = 0;
 
@@ -702,8 +702,89 @@ type ConditionReviewStatus =
   | "issues"
   | "unknown";
 
+type MarketCheckSearchMeta = {
+  loadedCount: number;
+  regionsChecked: string[];
+  searchedZips: string[];
+  searchStage: "initial" | "expanded" | "metro";
+  lowConfidenceFallback: boolean;
+  minimumQualityScore?: number;
+} | null;
+
+type MarketCheckApiUsage = {
+  apiCallsMade?: number;
+  cacheHit?: boolean;
+  stopReason?: string;
+  usableCompCount?: number;
+  failedStatus?: number;
+  retryAfter?: string | null;
+  searchLog?: {
+    attemptName?: string;
+    label?: string;
+    market?: string;
+    zip?: string;
+    ok?: boolean;
+    status?: number;
+    numFound?: number;
+    listingCount?: number;
+    usableComps?: number;
+    cumulativeUsableComps?: number;
+  }[];
+  marketTiming?: {
+    averageDealerDays?: number;
+    averageMarketDays?: number;
+  };
+  marketLiquidity?: {
+    historicalSoldCount?: number;
+    soldMedianDays?: number;
+    soldP25Days?: number;
+    soldP75Days?: number;
+    soldAverageDays?: number;
+    currentActiveAverageDays?: number;
+    currentDealerAverageDays?: number;
+    region?: string;
+    zip?: string;
+    radius?: number;
+    generation?: string | null;
+    yearQuery?: string;
+    source?: string;
+    confidence?: "low" | "medium" | "high";
+  } | null;
+  marketTimingDebug?: {
+    statsKeys?: string[];
+    statsSample?: unknown;
+    timingListingKeys?: string[];
+  };
+  filterDiagnostics?: {
+    returnedListings?: number;
+    mappedListings?: number;
+    usableListings?: number;
+    rejectedListings?: number;
+    rejectionCounts?: {
+      fuelMismatch?: number;
+      missingPriceOrMileage?: number;
+      qualityBelowThreshold?: number;
+      generationMismatch?: number;
+      modelMismatch?: number;
+      other?: number;
+    };
+    sampleRejectedListings?: Array<{
+      title?: string;
+      year?: number | string;
+      make?: string;
+      model?: string;
+      trim?: string;
+      rejectedReasons?: string[];
+    }>;
+  };
+} | null;
+
 type SavedEvaluationPayload = {
   shadowClarification?: {scope:string;values:ClarificationResponses};
+  manuallyEditedCosts?: boolean;
+  marketCheckSearchMeta?: MarketCheckSearchMeta;
+  marketCheckApiUsage?: MarketCheckApiUsage;
+  marketCheckStatus?: string;
   evaluationUsageId?: string;
   vin?: string;
   auctionSite?: string;
@@ -799,7 +880,7 @@ export function EvaluationWorkspace({
   userEmail?: string | null;
 }) {
   const draftStorageKey = evaluationDraftStorageKeyForUser(userId);
-  const [shadowAnswers,setShadowAnswers]=useState<{scope:string;values:ClarificationResponses}>(()=>initialSavedPayload?.shadowClarification??{scope:"",values:{}});
+  const [shadowAnswers,setShadowAnswers]=useState<{scope:string;values:ClarificationResponses}>(()=>readDraftContinuation(initialSavedPayload).shadowClarification);
   const [evaluation, setEvaluation] = useState<ValuationInput>(
     initialSavedPayload?.evaluation || initialEvaluation,
   );
@@ -866,7 +947,7 @@ export function EvaluationWorkspace({
 
   const [marketCheckLoading, setMarketCheckLoading] = useState(false);
   const [evaluationRunning, setEvaluationRunning] = useState(false);
-  const [marketCheckStatus, setMarketCheckStatus] = useState("");
+  const [marketCheckStatus, setMarketCheckStatus] = useState(initialSavedPayload?.marketCheckStatus ?? "");
   const [marketCheckError, setMarketCheckError] = useState<{
     code: string;
     message: string;
@@ -936,14 +1017,7 @@ export function EvaluationWorkspace({
   const [compSearchImproving, setCompSearchImproving] = useState(false);
   const [compSearchImprovementStatus, setCompSearchImprovementStatus] = useState("");
 
-  const [marketCheckSearchMeta, setMarketCheckSearchMeta] = useState<{
-    loadedCount: number;
-    regionsChecked: string[];
-    searchedZips: string[];
-    searchStage: "initial" | "expanded" | "metro";
-    lowConfidenceFallback: boolean;
-    minimumQualityScore?: number;
-  } | null>(null);
+  const [marketCheckSearchMeta, setMarketCheckSearchMeta] = useState<MarketCheckSearchMeta>(initialSavedPayload?.marketCheckSearchMeta ?? null);
 
   const [marketCheckApiControls, setMarketCheckApiControls] = useState(
     defaultMarketCheckApiControls,
@@ -1029,73 +1103,7 @@ export function EvaluationWorkspace({
     };
   }, []);
 
-  const [marketCheckApiUsage, setMarketCheckApiUsage] = useState<{
-    apiCallsMade?: number;
-    cacheHit?: boolean;
-    stopReason?: string;
-    usableCompCount?: number;
-    failedStatus?: number;
-    retryAfter?: string | null;
-    searchLog?: {
-      attemptName?: string;
-      label?: string;
-      market?: string;
-      zip?: string;
-      ok?: boolean;
-      status?: number;
-      numFound?: number;
-      listingCount?: number;
-      usableComps?: number;
-      cumulativeUsableComps?: number;
-    }[];
-    marketTiming?: {
-      averageDealerDays?: number;
-      averageMarketDays?: number;
-    };
-    marketLiquidity?: {
-      historicalSoldCount?: number;
-      soldMedianDays?: number;
-      soldP25Days?: number;
-      soldP75Days?: number;
-      soldAverageDays?: number;
-      currentActiveAverageDays?: number;
-      currentDealerAverageDays?: number;
-      region?: string;
-      zip?: string;
-      radius?: number;
-      generation?: string | null;
-      yearQuery?: string;
-      source?: string;
-      confidence?: "low" | "medium" | "high";
-    } | null;
-    marketTimingDebug?: {
-      statsKeys?: string[];
-      statsSample?: unknown;
-      timingListingKeys?: string[];
-    };
-    filterDiagnostics?: {
-      returnedListings?: number;
-      mappedListings?: number;
-      usableListings?: number;
-      rejectedListings?: number;
-      rejectionCounts?: {
-        fuelMismatch?: number;
-        missingPriceOrMileage?: number;
-        qualityBelowThreshold?: number;
-        generationMismatch?: number;
-        modelMismatch?: number;
-        other?: number;
-      };
-      sampleRejectedListings?: Array<{
-        title?: string;
-        year?: number | string;
-        make?: string;
-        model?: string;
-        trim?: string;
-        rejectedReasons?: string[];
-      }>;
-    };
-  } | null>(null);
+  const [marketCheckApiUsage, setMarketCheckApiUsage] = useState<MarketCheckApiUsage>(initialSavedPayload?.marketCheckApiUsage ?? null);
 
   const marketCheckInFlightRef = useRef(false);
   const automaticMarketSearchKeyRef = useRef("");
@@ -1112,7 +1120,8 @@ export function EvaluationWorkspace({
   const mileageInputRef = useRef<HTMLInputElement | null>(null);
   const compSectionRef = useRef<HTMLElement | null>(null);
   const conditionSectionRef = useRef<HTMLElement | null>(null);
-  const [compSearchHandedOff, setCompSearchHandedOff] = useState(false);
+  // A saved evaluation is a completed snapshot, not a new automatic search.
+  const [compSearchHandedOff, setCompSearchHandedOff] = useState(Boolean(initialSavedEvaluationId));
   const [automaticMarketPassFinished, setAutomaticMarketPassFinished] = useState(false);
   const [automaticCompSearchCompleted, setAutomaticCompSearchCompleted] =
     useState(false);
@@ -1166,7 +1175,7 @@ export function EvaluationWorkspace({
   const [costEditEvidenceAudit, setCostEditEvidenceAudit] = useState<{ before: number; phase: string } | null>(null);
   const [dealSources,setDealSources] = useState<DealSourceProfile[]>(defaultDealSources);
   const [dealSourcesOpen,setDealSourcesOpen] = useState(false);
-  const manuallyEditedCostsRef = useRef(false);
+  const manuallyEditedCostsRef = useRef(initialSavedPayload?.manuallyEditedCosts ?? false);
   useEffect(()=>{let active=true;void (async()=>{try{const response=await fetch("/api/deal-sources",{cache:"no-store"});if(!response.ok)return;const data=await response.json();if(active&&Array.isArray(data.sources))setDealSources(data.sources);}catch{} })();return()=>{active=false};},[]);
 
   const [quickEvalOpen, setQuickEvalOpen] = useState(false);
@@ -1428,6 +1437,10 @@ export function EvaluationWorkspace({
       }
 
       const draft = JSON.parse(rawDraft);
+      const continuation = readDraftContinuation(draft);
+      setSavedEvaluationId(continuation.savedEvaluationId);
+      setShadowAnswers(continuation.shadowClarification);
+      manuallyEditedCostsRef.current = continuation.manuallyEditedCosts;
       // A cost-edit checkpoint is tab-local and survives an unexpected remount.
       // It must match the exact evaluation, vehicle/configuration and mileage.
       try {
@@ -1685,6 +1698,9 @@ export function EvaluationWorkspace({
           autoDevDiscoveryStatus,
           compSearchImprovementStatus,
           evaluationUsageId,
+          savedEvaluationId,
+          shadowClarification: shadowAnswers,
+          manuallyEditedCosts: manuallyEditedCostsRef.current,
           vin,
           auctionSite,
           finalTargetOverride,
@@ -1724,6 +1740,8 @@ export function EvaluationWorkspace({
   }, [
     activeStage,
     evaluationUsageId,
+    savedEvaluationId,
+    shadowAnswers,
     vin,
     auctionSite,
     finalTargetOverride,
@@ -2604,6 +2622,7 @@ export function EvaluationWorkspace({
   }
 
   function resetForDecodedVin(decoded: VinDecodeResult) {
+    manuallyEditedCostsRef.current = false;
     try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
     setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
@@ -4326,7 +4345,6 @@ export function EvaluationWorkspace({
         body: JSON.stringify({
           id: savedEvaluationId,
           evaluationUsageId,
-          status: "watching",
           vehicleTitle,
           vin,
           auctionSite,
@@ -4334,6 +4352,18 @@ export function EvaluationWorkspace({
           targetResaleFromComps: targetResaleUsed,
           finalTargetUsed,
           decodedVehicle,
+          vehicleIdentityProfile,
+          marketCheckSearchMeta,
+          marketCheckStatus,
+          marketCheckApiUsage: marketCheckApiUsage ? {
+            apiCallsMade: marketCheckApiUsage.apiCallsMade,
+            cacheHit: marketCheckApiUsage.cacheHit,
+            stopReason: marketCheckApiUsage.stopReason,
+            usableCompCount: marketCheckApiUsage.usableCompCount,
+            marketTiming: marketCheckApiUsage.marketTiming,
+            marketLiquidity: marketCheckApiUsage.marketLiquidity,
+          } : null,
+          manuallyEditedCosts: manuallyEditedCostsRef.current,
           manualVehicle,
           targetMileage,
           evaluation,
@@ -4391,6 +4421,7 @@ export function EvaluationWorkspace({
   }
 
   function resetPreviousEvaluationResults(options?: { preserveVehicleInfo?: boolean }) {
+    manuallyEditedCostsRef.current = false;
     try { window.sessionStorage.removeItem(draftStorageKey + ":cost-edit"); } catch {}
     setCostEditEvidenceAudit(null);
     verdictEvidenceCheckpoint.current = null;
