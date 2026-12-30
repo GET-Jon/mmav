@@ -67,6 +67,28 @@ export function needsConfigurationSearch(scope: string | null, completedScope: s
   return scope !== null && scope !== completedScope;
 }
 
+/** This scope tracks the targeted national Auto.dev attempt, not initial regional
+ * MarketCheck coverage. Never describe pending national discovery as an
+ * entirely unsearched vehicle configuration. */
+export function configurationSearchPresentation(
+  scope: string | null,
+  completedScope: string | null,
+  outcome: "completed" | "unsupported" | null,
+): { pending: boolean; message: string | null } {
+  const pending = needsConfigurationSearch(scope, completedScope);
+  if (!scope) return { pending, message: null };
+  if (pending) return {
+    pending,
+    message: "An additional targeted national search is available for your confirmed configuration. Existing market evidence is retained.",
+  };
+  return {
+    pending,
+    message: outcome === "unsupported"
+      ? "The national provider did not support the targeted filters; broader results were checked instead."
+      : "Targeted national configuration search completed.",
+  };
+}
+
 function normalizedConfidence(value: string) {
   return String(value || "").trim().toLowerCase();
 }

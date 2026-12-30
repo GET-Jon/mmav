@@ -1,4 +1,4 @@
-import { configurationSearchScope, needsConfigurationSearch, recommendCompSearchAction, type CompSearchOrchestrationInput } from "./comp-search-orchestration";
+import { configurationSearchPresentation, configurationSearchScope, needsConfigurationSearch, recommendCompSearchAction, type CompSearchOrchestrationInput } from "./comp-search-orchestration";
 
 const base: CompSearchOrchestrationInput = {
   includedCount:11,primaryCompCount:0,confidence:"Low",returnedListings:42,usableListings:20,
@@ -36,5 +36,18 @@ export function assertCompSearchIntelligenceRegressionCases() {
   if(!needsConfigurationSearch(newHybridScope,oldHybridScope)) throw new Error("New propulsion retrieval must reopen an old unnormalized hybrid search");
   if(needsConfigurationSearch(newHybridScope,newHybridScope)) throw new Error("Refined search cannot repeat after completion");
   if(configurationSearchScope({...subject,fuelType:"electric"})!==scope) throw new Error("Successful dedicated EV scope must not change");
-  return {passed:cases.length+12};
+  // A confirmed BMW has already received regional evidence; only the separate
+  // targeted national search remains pending. Completing or restoring the same
+  // scope must not imply another search is required.
+  const bmwScope = configurationSearchScope({year:2014,make:"BMW",model:"428i",trim:"428i",drivetrain:"RWD",mileage:101000});
+  if (!bmwScope) throw new Error("BMW configuration should have a national discovery scope");
+  const bmwPending = configurationSearchPresentation(bmwScope,null,null);
+  if (!bmwPending.pending || !bmwPending.message?.includes("additional targeted national search") || !bmwPending.message.includes("Existing market evidence is retained")) throw new Error("Pending national search must not imply no regional search occurred");
+  const bmwComplete = configurationSearchPresentation(bmwScope,bmwScope,"completed");
+  if (bmwComplete.pending || bmwComplete.message !== "Targeted national configuration search completed.") throw new Error("Completed national scope must not prompt another search");
+  const bmwUnsupported = configurationSearchPresentation(bmwScope,bmwScope,"unsupported");
+  if (bmwUnsupported.pending || !bmwUnsupported.message?.includes("did not support")) throw new Error("Unsupported targeted filters must not be presented as a successful targeted match");
+  if (configurationSearchPresentation(null,null,null).message !== null) throw new Error("Unconfirmed configuration must not report completed national search");
+  if (!configurationSearchPresentation(configurationSearchScope({year:2015,make:"BMW",model:"428i",trim:"428i",mileage:101000}),bmwScope,"completed").pending) throw new Error("Changed subject cannot inherit prior completion");
+  return {passed:cases.length+17};
 }
