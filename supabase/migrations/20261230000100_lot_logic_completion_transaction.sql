@@ -17,6 +17,7 @@ create or replace function public.commit_lot_logic_evaluation_completion(
 language plpgsql
 security definer
 set search_path = ''
+set lot_logic.completion_rpc = 'on'
 as $$
 declare
   v_used bigint;
@@ -94,6 +95,8 @@ $$;
 revoke all on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) from public, anon, authenticated;
 grant execute on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) to service_role;
 
+lock table public.auction_evaluations in share row exclusive mode;
+
 -- This is the first authority rollout. Existing canonical-looking payloads
 -- from a formerly writable table cannot be trusted; stop for manual review
 -- rather than deleting or silently accepting them.
@@ -143,3 +146,48 @@ where e.target_resale_used>0
     else false
   end
 on conflict(evaluation_id) do nothing;
+
+-- Immutable deploy URLs can keep executing old server code with service_role.
+-- Fail closed at the database boundary, not only at the new application's flag.
+-- The RPC-scoped setting automatically restores on function exit; old HTTP
+-- handlers never set it. This is a version fence, not a substitute for key security.
+create function public.guard_lot_logic_completion_write() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if (case when TG_TABLE_NAME='company_usage_events'
+           then to_jsonb(NEW)->>'event_type'='evaluation_completed'
+           else (to_jsonb(NEW)->>'delta')::integer<0 end)
+    and current_setting('lot_logic.completion_rpc',true) is distinct from 'on' then
+    raise exception 'Lot Logic has been upgraded. Refresh before completing an evaluation.' using errcode='55000';
+  end if;
+  return NEW;
+end;
+$$;
+revoke all on function public.guard_lot_logic_completion_write() from public, anon, authenticated, service_role;
+create trigger lot_logic_completion_write_guard
+before insert or update on public.company_usage_events for each row execute function public.guard_lot_logic_completion_write();
+create trigger lot_logic_gift_debit_guard
+before insert or update on public.company_evaluation_credit_ledger for each row execute function public.guard_lot_logic_completion_write();
+
+-- Reject the old non-atomic debit endpoint. The negative ledger trigger also
+-- rolls back an old debit transaction if it was already in flight.
+revoke execute on function public.consume_company_evaluation_credit(uuid,text) from public, anon, authenticated, service_role;
+
+-- The matching flag-on save route always supplies these three server-owned
+-- objects, including for an unpriced result. Legacy and flag-off writers
+-- cannot save or overwrite them. Status-only updates and reads are unaffected.
+create function public.guard_lot_logic_authority_save() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if NEW.payload#>>'{authoritativeDecision,schema}' is distinct from 'lot-logic-authoritative-decision/v1'
+    or jsonb_typeof(NEW.payload->'authorityEvidence') is distinct from 'object'
+    or jsonb_typeof(NEW.payload->'authorityCompletion') is distinct from 'object'
+    or coalesce(NEW.payload#>>'{authorityCompletion,status}','') not in ('recorded','historical','unpriced') then
+    raise exception 'Lot Logic has been upgraded. Refresh before saving an evaluation.' using errcode='55000';
+  end if;
+  return NEW;
+end;
+$$;
+revoke all on function public.guard_lot_logic_authority_save() from public, anon, authenticated, service_role;
+create trigger lot_logic_authority_save_guard
+before insert or update of payload on public.auction_evaluations for each row execute function public.guard_lot_logic_authority_save();

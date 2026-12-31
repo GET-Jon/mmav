@@ -28,9 +28,15 @@ try {
   const legacyId="00000000-0000-4000-8000-000000000006";
   await db.query("insert into auction_evaluations(id,company_id,vehicle_title,target_resale_used,payload) values ($1,$2,'Legacy priced',20000,$3)",[legacyId,a,JSON.stringify({evaluationUsageId:"legacy-fixture",compSummary:{includedCount:4}})]);
   await db.query("insert into auction_evaluations(company_id,vehicle_title,target_resale_used,payload) values ($1,'Legacy unpriced',0,$2)",[a,JSON.stringify({evaluationUsageId:"unpriced-fixture",compSummary:{includedCount:4}})]);
-  for(const file of ["20260930000100_billing_foundation.sql","20261001000100_usage_metering.sql","20261008000100_gifted_evaluation_credits.sql","20261230000100_lot_logic_completion_transaction.sql"]){
+  for(const file of ["20260930000100_billing_foundation.sql","20261001000100_usage_metering.sql","20261008000100_gifted_evaluation_credits.sql"]){
     await db.exec(readFileSync(new URL("../supabase/migrations/"+file,import.meta.url),"utf8"));
   }
+  // Simulate pre-cutover legacy artifacts; migration must preserve recovery.
+  await db.query("select gift_company_evaluation_credits($1,1,null,null)",[a]);
+  await db.query("select consume_company_evaluation_credit($1,$2)",[a,"old-orphan"]);
+  await db.query("insert into company_usage_events(company_id,event_type,subject_key,idempotency_key) values ($1,'evaluation_completed','legacy-completion','evaluation_completed:legacy-completion')",[b]);
+  await db.query("insert into auction_evaluations(company_id,vehicle_title) values ($1,'A car'),($2,'B car')",[a,b]);
+  await db.exec(migration("20261230000100_lot_logic_completion_transaction.sql"));
   const fn="public.commit_lot_logic_evaluation_completion";
   assert.deepEqual((await db.query("select evaluation_id,company_id,subject_key from lot_logic_legacy_completion_exemptions")).rows,[{evaluation_id:legacyId,company_id:a,subject_key:"evaluation:legacy-fixture"}]);
   const get=async(sql,params=[]) => (await db.query(sql,params)).rows[0];
@@ -53,14 +59,12 @@ try {
   assert.equal(await commit(a,u,"stale-revision",1,0,{rev:"2000-01-01T00:00:00Z"}),"retry");
   assert.equal(await commit(a,u,"expired-window",1,0,{deadline:"2000-01-01T00:00:00Z"}),"retry");
   assert.equal(await commit(a,u,"denied",1,0,{recovery:true}),"not_recoverable");
-  assert.equal(await commit(b,v,"trial-a",0,0),"recorded");
+  assert.equal(await commit(b,v,"trial-a",1,0),"recorded");
   await db.query("select gift_company_evaluation_credits($1,1,null,null)",[a]);
   assert.equal(await commit(a,u,"final-gift",1,1,{gift:true}),"recorded");
   assert.equal(await balance(a),0);
   assert.equal(await commit(a,u,"final-gift",1,1,{gift:true}),"already_recorded");
   assert.equal(await commit(a,u,"other-gift",1,1,{gift:true}),"retry");
-  await db.query("select gift_company_evaluation_credits($1,1,null,null)",[a]);
-  await db.query("select consume_company_evaluation_credit($1,$2)",[a,"old-orphan"]);
   assert.equal(await balance(a),0);
   assert.equal(await commit(a,u,"old-orphan",2,0,{recovery:true}),"recorded");
   assert.equal(await balance(a),0);
@@ -76,18 +80,33 @@ try {
   assert.equal(await commit(a,u,"fail-insert",3,1,{gift:true}),"recorded");
   assert.equal(await balance(a),0);
   assert.equal(await used(a),4);
-  assert.equal(await used(b),1);
-  await db.query("insert into company_usage_events(company_id,event_type,subject_key,idempotency_key) values ($1,'evaluation_completed','legacy-completion','evaluation_completed:legacy-completion')",[b]);
+  assert.equal(await used(b),2);
   assert.equal(await commit(b,v,"legacy-completion",2,0,{identity:"b".repeat(64)}),"already_recorded");
   assert.equal(await commit(b,v,"legacy-completion",2,0,{identity:"a".repeat(64)}),"subject_changed");
   assert.equal(await used(b),2);
   await db.query("insert into billing_events(stripe_event_id,company_id,event_type) values ('a-event',$1,'fixture'),('b-event',$2,'fixture')",[a,b]);
-  await db.query("insert into auction_evaluations(company_id,vehicle_title) values ($1,'A car'),($2,'B car')",[a,b]);
   async function asUser(id,role,check){
     await db.exec(`set role ${role}; select set_config('request.jwt.claim.sub','${id}',false);`);
     try{await check();}finally{await db.exec("reset role; reset request.jwt.claim.sub");}
   }
   const ids=async(table)=> (await db.query("select distinct company_id from "+table+" order by company_id")).rows.map(r=>r.company_id);
+  await asUser(u,"service_role",async()=>{
+    await assert.rejects(()=>db.query("select consume_company_evaluation_credit($1,'old-debit')",[a]),/permission denied/);
+    await assert.rejects(()=>db.query("insert into company_usage_events(company_id,event_type,subject_key) values($1,'evaluation_completed','old-direct')",[a]),/upgraded/);
+    await assert.rejects(()=>db.query("insert into company_evaluation_credit_ledger(company_id,delta,reason,subject_key) values($1,-1,'evaluation_consumed','old-direct')",[a]),/upgraded/);
+    await db.query("insert into company_usage_events(company_id,event_type,subject_key) values($1,'market_search','ordinary-search')",[a]);
+    await assert.rejects(()=>db.query("insert into auction_evaluations(company_id,vehicle_title,payload) values($1,'old-write','{}')",[a]),/upgraded/);
+    const canonical=JSON.stringify({authoritativeDecision:{schema:"lot-logic-authoritative-decision/v1"},authorityEvidence:{},authorityCompletion:{status:"historical"}});
+    await db.query("update auction_evaluations set payload=$1 where id=$2",[canonical,legacyId]);
+    await assert.rejects(()=>db.query("update auction_evaluations set payload='{}' where id=$1",[legacyId]),/upgraded/);
+    await db.query("update auction_evaluations set status='watching' where id=$1",[legacyId]);
+    await db.query("select gift_company_evaluation_credits($1,1,null,null)",[a]);
+    assert.equal(await commit(a,u,"new-rpc-service-role",4,1,{gift:true}),"recorded");
+    assert.equal(await commit(a,u,"new-rpc-service-role",4,1,{gift:true}),"already_recorded");
+    await assert.rejects(()=>db.query("insert into company_usage_events(company_id,event_type,subject_key) values($1,'evaluation_completed','after-rpc')",[a]),/upgraded/);
+  });
+  assert.equal(await balance(a),0);
+  assert.equal(await used(a),5);
   await asUser(u,"authenticated",async()=>{
     for(const table of ["company_billing_accounts","company_entitlements","company_usage_events","billing_events","company_evaluation_credit_ledger","auction_evaluations"])assert.deepEqual(await ids(table),[a],table+" must enforce tenant RLS");
     await assert.rejects(()=>db.query("update company_entitlements set gifted_evaluations=100 where company_id=$1",[a]),/permission denied/);
@@ -107,6 +126,6 @@ try {
   });
   await asUser(v,"authenticated",async()=>{assert.deepEqual(await ids("auction_evaluations"),[b]);assert.deepEqual(await ids("company_usage_events"),[b]);});
   await asUser("","anon",async()=>{await assert.rejects(()=>db.query("select * from company_billing_accounts"),/permission denied/);});
-  console.log("Embedded PostgreSQL: actual tenant/billing/evaluator RLS, privilege, stale-preflight, duplicate, gift recovery and transaction rollback passed. Server-owned payload and frozen legacy exemption permissions passed.");
+  console.log("Embedded PostgreSQL: actual tenant/billing/evaluator RLS, privilege, stale-preflight, duplicate, gift recovery and transaction rollback passed. Server-owned payload, frozen legacy exemptions, stale-deploy write fence and service-role RPC scope passed.");
 
 } finally {await db.close();}
