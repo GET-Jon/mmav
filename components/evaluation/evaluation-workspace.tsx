@@ -896,7 +896,7 @@ export function EvaluationWorkspace({
       (initialSavedEvaluationId ? `saved-${initialSavedEvaluationId}` : ""),
   );
 
-  const [completionConfirmedFor,setCompletionConfirmedFor]=useState(() => authorityEnabled() && ["recorded","historical"].includes(initialSavedPayload?.authorityCompletion?.status??"") ? evaluationUsageId : "");
+  const [completionConfirmedFor,setCompletionConfirmedFor]=useState("");
 
   const [vin, setVin] = useState(
     initialSavedPayload?.vin || initialSavedPayload?.decodedVehicle?.vin || "",

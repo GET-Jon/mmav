@@ -2,14 +2,16 @@
  * This does not simulate RLS, provider calls, SQL transactions or concurrent writes.
  */
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { checkUsageAllowance, evaluationUsageSubject, recordUsageEvent } from "../lib/billing/usage";
+import { checkUsageAllowance, evaluationUsageSubject, recordUsageEvent, getUsageSummary } from "../lib/billing/usage";
 import { acquisitionReview } from "../lib/decision-engine/acquisition-review";
 import { authorityCompletionEvidence, authorityFields, projectAuthority, readAuthorityRecord } from "../lib/decision-engine/authority";
 import { calculateValuation } from "../lib/valuation";
 import { defaultAssumptions } from "../lib/assumptions";
 import type { EngineInput } from "../lib/decision-engine/v2";
+import { safeAuthDestination } from "../lib/supabase/safe-auth-destination";
 import { readDraftContinuation } from "../lib/evaluation-draft";
 
 type Row = Record<string, any>;
@@ -26,6 +28,10 @@ const rows: Record<string, Row[]> = {
   company_usage_events: [],
   company_evaluation_credit_ledger: [],
   billing_events: [],
+  companies: [],
+  company_assumptions: [],
+  company_api_settings: [],
+  lot_logic_legacy_completion_exemptions: [],
 };
 let sequence = 0;
 class Query {
@@ -33,6 +39,9 @@ class Query {
   private updateRow?: Row;
   private insertRow?: Row;
   private max = Infinity;
+  private deleteRows = false;
+  private upsertOptions?: {onConflict:string;ignoreDuplicates?:boolean};
+  private ordered?: {key:string;ascending:boolean};
   private countOnly=false;
   constructor(private table: string) { assert.ok(rows[table], "Unexpected table " + table); }
   select(_fields: string,options?:{count?:string;head?:boolean}) { this.countOnly=options?.count==="exact"&&options.head===true; return this; }
@@ -40,20 +49,36 @@ class Query {
   eq(key: string, value: unknown) { this.filters.push(row=>row[key]===value); return this; }
   gte(key: string, value: string) { this.filters.push(row=>row[key]>=value); return this; }
   lt(key: string, value: string) { this.filters.push(row=>row[key]<value); return this; }
-  order(_key: string, _options: unknown) { return this; }
+  order(key: string, options: {ascending?:boolean}) { this.ordered={key,ascending:options.ascending!==false};return this; }
+  is(key:string,value:unknown) {this.filters.push(row=>(row[key]??null)===value);return this;}
   limit(value: number) { this.max=value; return this; }
   update(row: Row) { this.updateRow=row; return this; }
   insert(row: Row) { this.insertRow=row; return this; }
+  upsert(row: Row, options:{onConflict:string;ignoreDuplicates?:boolean}) { this.insertRow=row;this.upsertOptions=options;return this;}
+  delete(){this.deleteRows=true;return this;}
+
   private run() {
     if (this.insertRow) {
       const row = this.insertRow;
+      if(this.upsertOptions){
+        const keys=this.upsertOptions.onConflict.split(",");
+        const existing=rows[this.table].find(r=>keys.every(k=>r[k]===row[k]));
+        if(existing){
+          if(!this.upsertOptions.ignoreDuplicates) Object.assign(existing,row);
+          return {data:[existing],error:null};
+        }
+      }
       if (this.table==="company_usage_events" && row.idempotency_key && rows[this.table].some(r=>r.company_id===row.company_id && r.idempotency_key===row.idempotency_key))
         return {data:null, error:{code:"23505",message:"duplicate usage key"}};
-      const newRow = {...row, id:"00000000-0000-4000-8000-"+String(++sequence).padStart(12,"0"), created_at:new Date().toISOString(), updated_at:new Date().toISOString()};
+      const newRow:Row = {...row, id:"00000000-0000-4000-8000-"+String(++sequence).padStart(12,"0"), created_at:new Date().toISOString(), updated_at:new Date().toISOString()};
+      if(this.table==="company_memberships") newRow.company=rows.companies.find(c=>c.id===row.company_id);
       rows[this.table].push(newRow);
       return {data:[newRow],error:null};
     }
-    const selected=rows[this.table].filter(row=>this.filters.every(f=>f(row))).slice(0,this.max);
+    let selected=rows[this.table].filter(row=>this.filters.every(f=>f(row)));
+    if(this.ordered){const {key,ascending}=this.ordered;selected.sort((a,b)=>String(a[key]??"").localeCompare(String(b[key]??""))*(ascending?1:-1));}
+    selected=selected.slice(0,this.max);
+    if(this.deleteRows)rows[this.table]=rows[this.table].filter(r=>!selected.includes(r));
     if(this.countOnly) return {data:null,error:null,count:selected.length};
     if(this.updateRow) for(const row of selected) Object.assign(row, this.updateRow);
     return {data:selected,error:null};
@@ -81,7 +106,7 @@ const supabase = {from: (table:string)=>new Query(table),rpc:async(name:string,p
   rows.company_usage_events.push({company_id:company,subject_key:subject,event_type:"evaluation_completed",units:1,idempotency_key:"evaluation_completed:"+subject,created_at:new Date().toISOString()});
   return {data:"recorded",error:null};
 }} as unknown as SupabaseClient;
-let user: {id:string;email:string}|null = {id:"user-a",email:"a@example.invalid"};
+let user: {id:string;email:string;user_metadata?:Row}|null = {id:"user-a",email:"a@example.invalid"};
 // Replace only external boundaries. Route and company/billing rules are real.
 function stub(path:string,exports:Record<string, unknown>) {
   const id=require.resolve(path);
@@ -94,10 +119,12 @@ stub("../lib/lot-logic-intelligence",{recordPrediction:async()=>{}});
 stub("../components/evaluation/evaluation-workspace",{EvaluationWorkspace:()=>null});
 const stripeCalls:{path:string;params:URLSearchParams}[]=[];
 const realStripe=require("../lib/billing/stripe") as typeof import("../lib/billing/stripe");
-stub("../lib/billing/stripe",{getBillingSiteUrl:realStripe.getBillingSiteUrl,
-  stripePost:async(path:string,params:URLSearchParams)=>{stripeCalls.push({path,params:new URLSearchParams(params)});return path==="/customers"?{id:"cus_fixture_a"}:{url:"https://fixture.invalid/stripe-session"};},
+stub("../lib/billing/stripe",{...realStripe,
+  stripePost:async(path:string,params:URLSearchParams)=>{stripeCalls.push({path,params:new URLSearchParams(params)});return path==="/customers"?{id:params.get("metadata[company_id]")==="a"?"cus_fixture_a":"cus_fixture_new"}:{url:"https://fixture.invalid/stripe-session"};},
   stripeGet:async(path:string)=>path.startsWith("/subscriptions/")?{schedule:"sub_sched_fixture"}:{status:"active",phases:[{start_date:Math.floor(Date.now()/1000)+86400,items:[{price:"price_fixture_starter"}]}]}
 });
+const {POST:provision}=require("../app/api/onboarding/provision/route") as typeof import("../app/api/onboarding/provision/route");
+const {POST:webhook}=require("../app/api/billing/webhook/route") as typeof import("../app/api/billing/webhook/route");
 const {POST:checkout}=require("../app/api/billing/checkout/route") as typeof import("../app/api/billing/checkout/route");
 const {POST:portal}=require("../app/api/billing/portal/route") as typeof import("../app/api/billing/portal/route");
 const {GET:billingStatus}=require("../app/api/billing/status/route") as typeof import("../app/api/billing/status/route");
@@ -108,6 +135,9 @@ const {default:reopen}=require("../app/deals/[id]/page") as typeof import("../ap
 const request=(body:Row)=>new Request("http://fixture.invalid/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 const selectUser=(key:string)=>{user={id:"user-"+key,email:key+"@example.invalid"};};
 async function main() {
+  for(const unsafe of ["javascript:alert(1)","//external.invalid","/\\external.invalid","/%2fexternal.invalid","/%5cexternal.invalid","/a\n","https://external.invalid",null])assert.equal(safeAuthDestination(unsafe),"/");
+  assert.equal(safeAuthDestination("/evaluate?trial=started"),"/evaluate?trial=started");
+  assert.equal(safeAuthDestination("/settings?tab=billing"),"/settings?tab=billing");
   const input={evaluationUsageId:"fixture-eval",vehicleTitle:"Synthetic pickup",targetMileage:50000,
     decodedVehicle:{year:"2019",make:"Toyota",model:"Tacoma",trim:"SR"},
     valuationInput:{currentBid:10000},valuation:{safeBid:11000},
@@ -246,6 +276,8 @@ async function main() {
   assert.equal(historicalResponse.status,200,await historicalResponse.clone().text());
   const historicalId=(await historicalResponse.json()).id;
   const historicalCount=rows.company_usage_events.length;
+  // Represent the migration's one-time protected legacy backfill.
+  rows.lot_logic_legacy_completion_exemptions.push({evaluation_id:historicalId,company_id:"a",subject_key:"evaluation:historical-fixture"});
   process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="1";
   const historicalBody={...refined,id:historicalId,evaluationUsageId:"historical-fixture"};
   const historicalComplete=await completeRoute(request(historicalBody));
@@ -253,6 +285,15 @@ async function main() {
   assert.equal((await historicalComplete.json()).status,"historical");
   assert.equal((await save(request(historicalBody))).status,200);
   assert.equal(rows.company_usage_events.length,historicalCount);
+  // A legacy-priced row created after the frozen backfill cannot be exempted
+  // by editing its client payload or the legacy valuation fields.
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="0";
+  const pretendLegacy=await save(request({...refined,id:null,evaluationUsageId:"fake-historical",decisionAuthorityInput:undefined,compSummary:{includedCount:5}}));
+  assert.equal(pretendLegacy.status,200);
+  const fakeId=(await pretendLegacy.json()).id;
+  rows.auction_evaluations.find(r=>r.id===fakeId)!.payload.authorityCompletion={status:"historical",subjectKey:"evaluation:fake-historical"};
+  process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="1";
+  assert.equal((await completeRoute(request({...refined,id:fakeId,evaluationUsageId:"fake-historical"}))).status,402);
   process.env.NEXT_PUBLIC_LL_ENGINE_AUTHORITY="0";
   // Actual checkout/portal/status handlers with the Stripe network boundary stubbed.
   process.env.STRIPE_SECRET_KEY="sk_test_fixture";
@@ -289,6 +330,101 @@ async function main() {
   assert.equal(details.company.id,"a");
   assert.equal(details.configuredPlans.dealer_pro,true);
   selectUser("b");const otherBilling=await billingStatus();assert.equal(otherBilling.status,200);assert.equal((await otherBilling.json()).company.id,"b");
-  console.log("Evaluator route, completion/refinement, retry, tenant scope, trial/gift idempotency, checkout and billing portal fixtures passed.");
+  // Public signup -> trial -> failed checkout -> active paid plan -> upgrade
+  // -> payment failure/recovery -> cancellation. Signature verification is real.
+  process.env.STRIPE_WEBHOOK_SECRET="whsec_local_fixture_only";
+  user=null;assert.equal((await provision(request({}))).status,401);
+  user={id:"new-dealer",email:"new@example.invalid",user_metadata:{company_name:"Fixture Auto",signup_source:"public_try_lot_logic",dealership_zip:"00000"}};
+  assert.equal((await provision(request({}))).status,400);
+  assert.equal(rows.companies.length,0);
+  user.user_metadata!.dealership_zip="29464";
+  const provisioned=await provision(request({}));
+  assert.equal(provisioned.status,200,await provisioned.clone().text());
+  const {company:newCompany,mode}=await provisioned.json();
+  assert.equal(mode,"created");
+  const newId=newCompany.id;
+  const bRow=()=>rows.company_billing_accounts.find(r=>r.company_id===newId)!;
+  const eRow=()=>rows.company_entitlements.find(r=>r.company_id===newId)!;
+  const settings=()=>rows.company_api_settings.find(r=>r.company_id===newId)!;
+  const profile=()=>rows.company_assumptions.find(r=>r.company_id===newId)!.assumptions;
+  assert.equal(bRow().status,"trialing");
+  assert.equal((await getUsageSummary(supabase,user.id)).effectiveEvaluationsRemaining,5);
+  assert.equal(profile().dealershipProfile.zip,"29464");
+  assert.equal(profile().regionalMarkets[0].zip,"29464");
+  assert.equal(eRow().inventory_enabled,false);
+  const trialExpiry=bRow().trial_ends_at;
+  settings().max_api_calls_per_search=1;settings().live_lookup_enabled=false;
+  user.user_metadata!.dealership_zip="10001";
+  assert.equal((await provision(request({zip:"10001"}))).status,200);
+  assert.equal(profile().dealershipProfile.zip,"29464");
+  assert.equal(settings().max_api_calls_per_search,1);
+  assert.equal(settings().live_lookup_enabled,false);
+  assert.equal(bRow().trial_ends_at,trialExpiry);
+  assert.equal(rows.companies.length,1);
+  // Simulate retry after a partial setup: restore only the missing default.
+  const settingsRow=settings();rows.company_api_settings=rows.company_api_settings.filter(r=>r!==settingsRow);
+  assert.equal((await provision(request({}))).status,200);
+  assert.equal(settings().max_api_calls_per_search,3);
+  const owner=user;
+  user={id:"new-member",email:"member@example.invalid",user_metadata:{}};
+  rows.company_memberships.push({company_id:newId,user_id:user.id,role:"user",status:"active",company:rows.companies[0]});
+  const beforeMember=JSON.stringify([bRow(),eRow(),settings(),profile()]);
+  assert.equal((await provision(request({zip:"10001"}))).status,200);
+  assert.equal(JSON.stringify([bRow(),eRow(),settings(),profile()]),beforeMember);
+  user=owner;
+  // Existing linked user cannot attach a public signup to an unrelated company.
+  user={id:"new-member",email:"member@example.invalid",user_metadata:{company_name:"Different Auto",signup_source:"public_try_lot_logic",dealership_zip:"10001"}};
+  assert.equal((await provision(request({}))).status,409); user=owner;
+  assert.equal((await checkout(checkoutRequest({planKey:"dealer"}))).status,200);
+  assert.equal(bRow().stripe_customer_id,"cus_fixture_new");
+  const customer=bRow().stripe_customer_id, sub="sub_lifecycle";
+  const start=Math.floor(Date.now()/1000)-60,end=start+30*86400;
+  // Anchor the synthetic company creation and two trial completions before the paid period.
+  rows.companies[0].created_at=new Date((start-86400)*1000).toISOString();
+  for(let n=0;n<2;n++)rows.company_usage_events.push({company_id:newId,event_type:"evaluation_completed",units:1,created_at:new Date((start-30+n)*1000).toISOString()});
+  let eventNo=0;
+  async function send(type:string,object:Row,{id="fixture-event-"+(++eventNo),live=false,badSignature=false}={}){
+    const payload=JSON.stringify({id,type,livemode:live,data:{object}});
+    const timestamp=Math.floor(Date.now()/1000);
+    const hmac=createHmac("sha256",process.env.STRIPE_WEBHOOK_SECRET!).update(timestamp+"."+payload).digest("hex");
+    return webhook(new NextRequest("https://preview.fixture.invalid/api/billing/webhook",{method:"POST",body:payload,headers:{"stripe-signature":"t="+timestamp+",v1="+(badSignature?"0".repeat(64):hmac)}}));
+  }
+  const subscription=(state:string,price="price_fixture_dealer",override:Row={})=>({id:sub,customer,status:state,metadata:{company_id:newId,plan_key:"starter"},items:{data:[{price:{id:price}}]},current_period_start:start,current_period_end:end,...override});
+  assert.equal((await send("customer.subscription.created",subscription("active"),{badSignature:true})).status,400);
+  assert.equal((await send("customer.subscription.created",subscription("active"),{live:true})).status,400);
+  assert.equal((await send("customer.subscription.created",subscription("incomplete"))).status,200);
+  assert.equal((await send("invoice.payment_failed",{id:"in_failed",customer,subscription:sub})).status,200);
+  assert.equal(bRow().status,"trialing");assert.equal((await getUsageSummary(supabase,user.id)).effectiveEvaluationsRemaining,3);
+  assert.equal((await send("checkout.session.completed",{id:"cs_fixture",customer,subscription:sub,metadata:{company_id:newId}})).status,200);
+  const active=await send("customer.subscription.updated",subscription("active"),{id:"first-paid"});
+  assert.equal(active.status,200,await active.clone().text());
+  assert.equal(bRow().status,"active");assert.equal(eRow().evaluations_per_month,75);
+  assert.equal(bRow().trial_rollover_evaluations,3);
+  assert.equal((await getUsageSummary(supabase,user.id)).effectiveEvaluationsRemaining,78);
+  assert.equal((await (await send("customer.subscription.updated",subscription("active"),{id:"first-paid"})).json()).duplicate,true);
+  assert.equal((await send("customer.subscription.updated",subscription("active","price_fixture_pro"))).status,200);
+  assert.equal(eRow().evaluations_per_month,200);assert.equal(eRow().seats_limit,5);
+  // This call used to overwrite Dealer Pro with Starter and reset API settings.
+  settings().live_lookup_enabled=false; settings().max_api_calls_per_search=1;
+  eRow().gifted_evaluations=2;
+  assert.equal((await provision(request({zip:"10001"}))).status,200);
+  assert.equal(eRow().evaluations_per_month,200);assert.equal(eRow().gifted_evaluations,2);
+  assert.equal(settings().max_api_calls_per_search,1);assert.equal(profile().dealershipProfile.zip,"29464");
+  assert.equal((await send("invoice.payment_failed",{id:"in_old",customer,subscription:"sub_old"})).status,200);
+  assert.equal(bRow().status,"active");
+  assert.equal((await send("invoice.payment_failed",{id:"in_current",customer,subscription:sub})).status,200);
+  assert.equal(bRow().status,"past_due");
+  assert.equal((await send("invoice.paid",{id:"in_current",customer,subscription:sub})).status,200);
+  assert.equal(bRow().status,"active");
+  assert.equal((await send("customer.subscription.updated",subscription("active","price_fixture_starter",{current_period_start:start-100,current_period_end:end-100}))).status,200);
+  assert.equal(eRow().evaluations_per_month,200);
+  const canceled=await send("customer.subscription.deleted",subscription("canceled","price_fixture_pro",{ended_at:Math.floor(Date.now()/1000)}));
+  assert.equal(canceled.status,200,await canceled.clone().text());
+  assert.equal(bRow().status,"canceled");assert.equal(bRow().post_cancel_evaluations,200);
+  assert.equal((await send("customer.subscription.updated",subscription("active","price_fixture_pro"))).status,200);
+  assert.equal(bRow().status,"canceled");
+  assert.equal(rows.company_billing_accounts[1].stripe_customer_id,undefined);
+  console.log("Evaluator, provisioning retry and profile/plan preservation, signed webhook trial-to-paid/upgrade/payment/cancel lifecycle, tenant, credit, checkout and portal fixtures passed.");
+
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

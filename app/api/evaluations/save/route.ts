@@ -170,6 +170,10 @@ export async function POST(request: Request) {
 
     const supabase = await createSupabaseServerAuthClient();
     const company = await getCurrentCompanyForUser(supabase, user.id);
+    // This route is the trusted writer for the saved evaluation payload.
+    // Keep the authenticated tenant lookup and explicit company filters; only
+    // the table write uses the service role, not the caller-supplied company.
+    const evaluationWriter = createSupabaseAdminClient();
 
     // The server owns this field. Reject stale/mixed clients, rather than
     // silently saving 1.0 while the browser displayed 2.0.
@@ -188,7 +192,7 @@ export async function POST(request: Request) {
       }
       // Enforce the same completion gate even when a priced result was refined
       // from an unpriced Verdict or the browser skipped the transition.
-      body.authorityCompletion=await completeAuthorityEvaluation(createSupabaseAdminClient(),user.id,body,result.completionEvidence,company.companyId);
+      body.authorityCompletion=await completeAuthorityEvaluation(evaluationWriter,user.id,body,result.completionEvidence,company.companyId);
     } else if (body.decisionAuthorityInput) {
       return NextResponse.json({ error: "Decision engine version changed. Refresh before saving." }, { status: 409 });
     }
@@ -235,7 +239,7 @@ export async function POST(request: Request) {
     };
 
     if (id) {
-      const { data, error } = await supabase
+      const { data, error } = await evaluationWriter
         .from("auction_evaluations")
         .update(row)
         .eq("id", id)
@@ -281,7 +285,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await evaluationWriter
       .from("auction_evaluations")
       .insert({
         ...row,

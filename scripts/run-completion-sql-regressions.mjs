@@ -10,19 +10,29 @@ const db=await PGlite.create();
 const a="00000000-0000-4000-8000-000000000001",b="00000000-0000-4000-8000-000000000002";
 const u="00000000-0000-4000-8000-000000000003",v="00000000-0000-4000-8000-000000000004";
 try {
-  await db.exec(`create role authenticated; create role anon; create role service_role;
+  const w="00000000-0000-4000-8000-000000000005";
+  await db.exec(`create role authenticated; create role anon; create role service_role bypassrls;
     create schema auth; create table auth.users(id uuid primary key);
-    create table public.companies(id uuid primary key,status text not null);
-    create table public.company_memberships(company_id uuid references public.companies(id),user_id uuid references auth.users(id),status text not null);
-    create function public.is_company_member(uuid) returns boolean language sql as $$select false$$;
-    create function public.is_company_admin(uuid) returns boolean language sql as $$select false$$;
-    insert into auth.users values ('${u}'),('${v}');
-    insert into companies values ('${a}','active'),('${b}','active');
-    insert into company_memberships values ('${a}','${u}','active'),('${b}','${v}','active');`);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    grant usage on schema auth to authenticated, anon, service_role;
+    insert into auth.users values ('${u}'),('${v}'),('${w}');`);
+  const migration=(file)=>readFileSync(new URL("../supabase/migrations/"+file,import.meta.url),"utf8");
+  // Core PostgreSQL already provides gen_random_uuid. PGlite does not ship the
+  // Supabase pgcrypto extension; the tenant schema/policies are otherwise real.
+  await db.exec(migration("20260629_multi_tenant_foundation.sql").replace("create extension if not exists pgcrypto;",""));
+  await db.exec(`insert into companies(id,name,slug,status) values ('${a}','A','fixture-a','active'),('${b}','B','fixture-b','active');
+    insert into company_memberships(company_id,user_id,role,status) values ('${a}','${u}','company_admin','active'),('${b}','${v}','company_admin','active'),('${a}','${w}','user','active');`);
+  // Install only the evaluator table and grants, not the out-of-scope inventory RPC.
+  await db.exec(migration("20260822002000_local_evaluator_pipeline_inventory_chain.sql").split("create or replace function public.purchase_evaluation_and_add_to_inventory(")[0]);
+  await db.exec(migration("20260822002100_authenticated_evaluator_pipeline_access.sql").split("-- The purchase function")[0]);
+  const legacyId="00000000-0000-4000-8000-000000000006";
+  await db.query("insert into auction_evaluations(id,company_id,vehicle_title,target_resale_used,payload) values ($1,$2,'Legacy priced',20000,$3)",[legacyId,a,JSON.stringify({evaluationUsageId:"legacy-fixture",compSummary:{includedCount:4}})]);
+  await db.query("insert into auction_evaluations(company_id,vehicle_title,target_resale_used,payload) values ($1,'Legacy unpriced',0,$2)",[a,JSON.stringify({evaluationUsageId:"unpriced-fixture",compSummary:{includedCount:4}})]);
   for(const file of ["20260930000100_billing_foundation.sql","20261001000100_usage_metering.sql","20261008000100_gifted_evaluation_credits.sql","20261230000100_lot_logic_completion_transaction.sql"]){
     await db.exec(readFileSync(new URL("../supabase/migrations/"+file,import.meta.url),"utf8"));
   }
   const fn="public.commit_lot_logic_evaluation_completion";
+  assert.deepEqual((await db.query("select evaluation_id,company_id,subject_key from lot_logic_legacy_completion_exemptions")).rows,[{evaluation_id:legacyId,company_id:a,subject_key:"evaluation:legacy-fixture"}]);
   const get=async(sql,params=[]) => (await db.query(sql,params)).rows[0];
   const revision=async company=>(await get("select updated_at::text as rev from company_billing_accounts where company_id=$1",[company])).rev;
   const balance=async company=>Number((await get("select gifted_evaluations as n from company_entitlements where company_id=$1",[company])).n);
@@ -64,5 +74,32 @@ try {
   assert.equal(await balance(a),0);
   assert.equal(await used(a),4);
   assert.equal(await used(b),1);
-  console.log("Embedded PostgreSQL: privilege, tenant, stale-preflight, duplicate, gift recovery, transaction rollback and retry assertions passed.");
+  await db.query("insert into billing_events(stripe_event_id,company_id,event_type) values ('a-event',$1,'fixture'),('b-event',$2,'fixture')",[a,b]);
+  await db.query("insert into auction_evaluations(company_id,vehicle_title) values ($1,'A car'),($2,'B car')",[a,b]);
+  async function asUser(id,role,check){
+    await db.exec(`set role ${role}; select set_config('request.jwt.claim.sub','${id}',false);`);
+    try{await check();}finally{await db.exec("reset role; reset request.jwt.claim.sub");}
+  }
+  const ids=async(table)=> (await db.query("select distinct company_id from "+table+" order by company_id")).rows.map(r=>r.company_id);
+  await asUser(u,"authenticated",async()=>{
+    for(const table of ["company_billing_accounts","company_entitlements","company_usage_events","billing_events","company_evaluation_credit_ledger","auction_evaluations"])assert.deepEqual(await ids(table),[a],table+" must enforce tenant RLS");
+    await assert.rejects(()=>db.query("update company_entitlements set gifted_evaluations=100 where company_id=$1",[a]),/permission denied/);
+    await assert.rejects(()=>db.query("insert into company_usage_events(company_id,event_type) values($1,'evaluation_completed')",[a]),/permission denied/);
+    await assert.rejects(()=>db.query("insert into auction_evaluations(company_id,vehicle_title) values($1,'foreign')",[b]),/permission denied/);
+    assert.equal((await db.query("update auction_evaluations set status='bid' where company_id=$1 returning id",[b])).rows.length,0);
+    assert.ok((await db.query("update auction_evaluations set status='bid' where company_id=$1 returning id",[a])).rows.length>0);
+    await assert.rejects(()=>db.query("update auction_evaluations set company_id=$1 where company_id=$2",[b,a]),/permission denied/);
+    await assert.rejects(()=>db.query("update auction_evaluations set payload=$1 where company_id=$2",[JSON.stringify({authorityCompletion:{status:"historical"}}),a]),/permission denied/);
+    await assert.rejects(()=>db.query("select * from lot_logic_legacy_completion_exemptions"),/permission denied/);
+    await assert.rejects(()=>db.query("update lot_logic_legacy_completion_exemptions set subject_key='fake'"),/permission denied/);
+  });
+  await asUser(w,"authenticated",async()=>{
+    for(const table of ["company_billing_accounts","company_entitlements","company_usage_events","auction_evaluations"])assert.deepEqual(await ids(table),[a]);
+    assert.deepEqual(await ids("billing_events"),[]);
+    assert.deepEqual(await ids("company_evaluation_credit_ledger"),[]);
+  });
+  await asUser(v,"authenticated",async()=>{assert.deepEqual(await ids("auction_evaluations"),[b]);assert.deepEqual(await ids("company_usage_events"),[b]);});
+  await asUser("","anon",async()=>{await assert.rejects(()=>db.query("select * from company_billing_accounts"),/permission denied/);});
+  console.log("Embedded PostgreSQL: actual tenant/billing/evaluator RLS, privilege, stale-preflight, duplicate, gift recovery and transaction rollback passed. Server-owned payload and frozen legacy exemption permissions passed.");
+
 } finally {await db.close();}

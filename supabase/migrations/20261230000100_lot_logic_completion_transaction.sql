@@ -77,3 +77,53 @@ $$;
 
 revoke all on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer) from public, anon, authenticated;
 grant execute on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer) to service_role;
+
+-- This is the first authority rollout. Existing canonical-looking payloads
+-- from a formerly writable table cannot be trusted; stop for manual review
+-- rather than deleting or silently accepting them.
+do $$
+begin
+  if exists(select 1 from public.auction_evaluations
+            where payload ? 'authoritativeDecision' or payload ? 'authorityCompletion' or payload ? 'authorityEvidence') then
+    raise exception 'Pre-existing authority payloads require review before Lot Logic 2.0 activation';
+  end if;
+end;
+$$;
+
+-- Authority fields must not be writable through the authenticated Data API.
+-- Existing status changes and RLS reads remain available; the scoped server
+-- save route is the sole normal writer of valuation/payload fields.
+revoke all on public.auction_evaluations from public, anon, authenticated;
+grant select on public.auction_evaluations to authenticated;
+grant update(status, updated_by) on public.auction_evaluations to authenticated;
+grant select, insert, update on public.auction_evaluations to service_role;
+
+-- Freeze the one-time legacy exemption at migration, not each save. This
+-- preserves historical priced records without trusting a newly edited JSON flag.
+create table public.lot_logic_legacy_completion_exemptions (
+  evaluation_id uuid primary key references public.auction_evaluations(id) on delete cascade,
+  company_id uuid not null references public.companies(id) on delete cascade,
+  subject_key text not null
+);
+alter table public.lot_logic_legacy_completion_exemptions enable row level security;
+revoke all on public.lot_logic_legacy_completion_exemptions from public, anon, authenticated, service_role;
+grant select on public.lot_logic_legacy_completion_exemptions to service_role;
+
+insert into public.lot_logic_legacy_completion_exemptions(evaluation_id,company_id,subject_key)
+select e.id,e.company_id,
+  case when s.subject_key like 'evaluation:%' then s.subject_key else 'evaluation:'||s.subject_key end
+from public.auction_evaluations e
+cross join lateral (
+  select coalesce(nullif(btrim(e.payload->>'evaluationUsageId'),''),'saved-'||e.id::text) as subject_key
+) s
+where e.target_resale_used>0
+  and not (e.payload ? 'authoritativeDecision' or e.payload ? 'authorityCompletion')
+  and s.subject_key ~ '^[a-zA-Z0-9:_-]{1,120}$'
+  and case
+    when (e.payload#>>'{compSummary,includedCount}') ~ '^[0-9]{1,9}$'
+      then (e.payload#>>'{compSummary,includedCount}')::integer>0
+    when jsonb_typeof(e.payload->'comps')='array'
+      then exists(select 1 from jsonb_array_elements(e.payload->'comps') c where c->'included'='true'::jsonb)
+    else false
+  end
+on conflict(evaluation_id) do nothing;

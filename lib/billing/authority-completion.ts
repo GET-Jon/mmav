@@ -27,10 +27,12 @@ export async function completeAuthorityEvaluation(admin:SupabaseClient,userId:st
     const priorId=typeof prior.evaluationUsageId==="string"&&prior.evaluationUsageId.trim()?prior.evaluationUsageId:`saved-${data.id}`;
     if(evaluationUsageSubject({evaluationUsageId:priorId})!==subjectKey)
       throw new CompletionError("Evaluation session changed. Reopen and retry.",409,"SUBJECT_CHANGED");
-    const previousCompletion=asRecord(prior.authorityCompletion);
-    const count=Number(asRecord(prior.compSummary).includedCount??(Array.isArray(prior.comps)?prior.comps.filter(c=>asRecord(c).included===true).length:0));
-    if(previousCompletion.status==="historical" || (!prior.authoritativeDecision && !prior.authorityCompletion && count>0 && Number(data.target_resale_used)>0))
-      return {status:"historical" as const,subjectKey};
+    // Legacy payloads were editable by authenticated dealers. Never derive
+    // grandfathering from a mutable receipt or comp count at request time.
+    const {data:exemption,error:exemptionError}=await admin.from("lot_logic_legacy_completion_exemptions")
+      .select("evaluation_id").eq("evaluation_id",String(data.id)).eq("company_id",company.companyId).eq("subject_key",subjectKey).maybeSingle();
+    if(exemptionError) throw new Error(exemptionError.message);
+    if(exemption) return {status:"historical" as const,subjectKey};
   }
   if(!evidence.hasUsableValuation) return {status:"unpriced" as const,subjectKey};
   // Snapshot total event rows before policy calculation. Even if another subject
