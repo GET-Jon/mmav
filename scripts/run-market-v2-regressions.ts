@@ -220,6 +220,11 @@ assert.deepEqual(configurationSources(reportedHybrid,reportedHybrid,{},false,tru
 const repeated=configurationSources(reportedHybrid,reportedHybrid,{},false,true,["trim"]);
 assert.deepEqual(configurationSources(reportedHybrid,reportedHybrid,repeated,true,true,["trim"]),repeated);
 assert.equal(configurationSources(reportedHybrid,{...reportedHybrid,trim:""},repeated,true,true,["trim"]).trim,"unknown");
+const manualFuelBefore={...beforeConfig,fuelType:""};
+const manualFuelAfter={...manualFuelBefore,fuelType:"gasoline"};
+assert.equal(configurationSources(manualFuelBefore,manualFuelAfter,{},false,false).fuelType,"dealer-confirmed");
+assert.equal(configurationSources(manualFuelAfter,{...manualFuelAfter,fuelType:""},configurationSources(manualFuelBefore,manualFuelAfter,{},false,false),true,false).fuelType,"unknown");
+assert.equal(configurationSources({...reportedHybrid,fuelType:"hybrid"},{...reportedHybrid,fuelType:"hybrid"}, {},false,true).fuelType,"reported");
 console.log("Configuration provenance, unchanged confirmation and mismatch explanations passed.");
 
 // Shared propulsion safeguards across manufacturers and provider representations.

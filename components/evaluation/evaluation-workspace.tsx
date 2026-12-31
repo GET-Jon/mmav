@@ -2023,8 +2023,9 @@ export function EvaluationWorkspace({
   const normalizedVehicleVariant=canonicalVehicleVariant({year:Number(vehicleYear)||0,make:vehicleMake,model:rawVehicleModel,trim:rawVehicleTrim});
   const familyLabelInTrim=/\b(series|class)\b/i.test(rawVehicleTrim) && normalizedVehicleVariant && normalizedVehicleVariant!==rawVehicleTrim.toLowerCase().replace(/-/g," ");
   const vehicleTrim = confirmedConfiguration?.trim || (familyLabelInTrim ? normalizedVehicleVariant : rawVehicleTrim || vehicleIdentityProfile?.variant || "");
-  const configurationValues:ConfigurationValues={trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:confirmedConfiguration?.drivetrain||vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
-  const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType||"",drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
+  const manualConfirmedFuel=!decodedVehicle&&confirmedConfiguration?.sources?.fuelType==="dealer-confirmed"?confirmedConfiguration.fuelType||"":"";
+  const configurationValues:ConfigurationValues={fuelType:manualConfirmedFuel,trim:vehicleTrim,cylinders:decodedVehicle?.engineCylinders||confirmedConfiguration?.cylinders||"",drivetrain:confirmedConfiguration?.drivetrain||vehicleIdentityProfile?.drivetrain||decodedVehicle?.driveType||"",cab:confirmedConfiguration?.cab||"",bed:confirmedConfiguration?.bed||""};
+  const currentConfigurationSearchScope=configurationSearchScope({year:vehicleYear,make:vehicleMake,model:vehicleModel,vin:decodedVehicle?.vin||vin,mileage:targetMileage,trim:confirmedConfiguration?.trim,fuelType:manualConfirmedFuel||vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType||"",drivetrain:configurationValues.drivetrain,cab:configurationValues.cab,bed:configurationValues.bed,cylinders:configurationValues.cylinders});
   const configurationSearchState = configurationSearchPresentation(
     currentConfigurationSearchScope, completedConfigurationSearchScope, configurationSearchOutcome,
   );
@@ -2035,7 +2036,7 @@ export function EvaluationWorkspace({
     setAutoVerdictArmed(false);setCompMarketEditorOpen(false);setConfigurationDialogOpen(true);}
   function applyConfiguration(values:ConfigurationValues){
     const sources=configurationSources(configurationValues,values,confirmedConfiguration?.sources,!!confirmedConfiguration,!!decodedVehicle,isPickup?["trim","cab","bed"]:["trim"]);
-    const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,cab:values.cab,bed:values.bed,sources};
+    const confirmed={...confirmedConfiguration,trim:values.trim,cylinders:values.cylinders,drivetrain:values.drivetrain,fuelType:values.fuelType,cab:values.cab,bed:values.bed,sources};
     pendingConfigurationReassessment.current=primaryMarket?{count:primaryMarket.count,close:primaryMarket.closeCount,retail:primaryMarket.retail}:null;
     if(decodedVehicle){
       const next={...decodedVehicle,trim:values.trim,engineCylinders:values.cylinders,driveType:values.drivetrain||decodedVehicle.driveType,dealerConfirmedConfiguration:confirmed};
@@ -3059,7 +3060,7 @@ export function EvaluationWorkspace({
           : profileVariant ||
             String(vehicleOverride?.trim || "") ||
             vehicleTrim;
-    const fuelType = useSemanticIdentity
+    const fuelType = manualConfirmedFuel || (useSemanticIdentity
       ? activeVehicleIdentityProfile?.fuelType ||
         vehicleOverride?.fuelType ||
         decodedVehicle?.fuelType ||
@@ -3067,7 +3068,7 @@ export function EvaluationWorkspace({
       : vehicleOverride?.fuelType ||
         activeVehicleIdentityProfile?.fuelType ||
         decodedVehicle?.fuelType ||
-        null;
+        null);
     const candidateVin = String(decodedVehicle?.vin || vin || "")
       .trim()
       .toUpperCase();
@@ -3134,7 +3135,7 @@ export function EvaluationWorkspace({
               ? vehicleTrim
               : profileVariant || vehicleTrim,
           qualificationFuelType:
-            activeVehicleIdentityProfile?.fuelType ||
+            manualConfirmedFuel || activeVehicleIdentityProfile?.fuelType ||
             decodedVehicle?.fuelType ||
             null,
           qualificationDrivetrain:
@@ -3634,7 +3635,7 @@ export function EvaluationWorkspace({
             dedicatedBmwMModel(vehicleMake, alias) === dedicatedBmwMModel(vehicleMake, vehicleModel, vehicleTrim)
           )),
           fuelType:
-            vehicleIdentityProfile?.fuelType ||
+            manualConfirmedFuel || vehicleIdentityProfile?.fuelType ||
             decodedVehicle?.fuelType ||
             "",
           drivetrain:
@@ -5638,7 +5639,7 @@ export function EvaluationWorkspace({
   })();
 
   // The preview evaluator and saved shadow snapshot consume identical inputs.
-  const reviewPowertrain=resolveSemanticFuelType({make:vehicleMake,model:rawVehicleModel,trim:vehicleTrim,fuelType:vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType,secondaryFuel:decodedVehicle?.secondaryFuel,electrificationLevel:decodedVehicle?.electrificationLevel});
+  const reviewPowertrain=resolveSemanticFuelType({make:vehicleMake,model:rawVehicleModel,trim:vehicleTrim,fuelType:manualConfirmedFuel||vehicleIdentityProfile?.fuelType||decodedVehicle?.fuelType,secondaryFuel:decodedVehicle?.secondaryFuel,electrificationLevel:decodedVehicle?.electrificationLevel});
   const engineReviewMarket: MarketInput = {comps:independentComps,make:vehicleMake,model:rawVehicleModel,year:Number(decodedVehicle?.year || manualVehicle.year || vehicleIdentityProfile?.year || 0),mileage:targetMileage,
                     fuel:reviewPowertrain,drive:configurationValues.drivetrain,bodyClass:vehicleIdentityProfile?.bodyClass||vehicleBodyClass,
                     trim:vehicleTrim,cylinders:Number(configurationValues.cylinders)||null,confirmedConfiguration:confirmedConfiguration?{trim:confirmedConfiguration.trim,cab:confirmedConfiguration.cab,bed:confirmedConfiguration.bed,sources:confirmedConfiguration.sources}:undefined,assumptions:activeAssumptions};
@@ -7015,7 +7016,7 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
-      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} sources={confirmedConfiguration?.sources} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} preSearch={initialSearchDeferred} onClose={()=>setConfigurationDialogOpen(false)} onSkip={initialSearchDeferred?()=>{setConfigurationDialogOpen(false);setInitialSearchApproved(true);}:undefined} onApply={applyConfiguration}/>}
+      {configurationDialogOpen&&<ConfirmConfigurationDialog vehicle={vehicleTitle} initial={configurationValues} sources={confirmedConfiguration?.sources} pickup={isPickup} electric={reviewPowertrain==="electric"||reviewPowertrain==="fuel cell"} allowFuelConfirmation={!decodedVehicle} preSearch={initialSearchDeferred} onClose={()=>setConfigurationDialogOpen(false)} onSkip={initialSearchDeferred?()=>{setConfigurationDialogOpen(false);setInitialSearchApproved(true);}:undefined} onApply={applyConfiguration}/>}
       {compMarketEditorOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6 backdrop-blur-sm">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">

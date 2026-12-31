@@ -1,9 +1,9 @@
 import { normalizeVehicleText } from "../marketcheck/vehicle-identity";
 import type { MarketComp } from "../../types/comps";
-export type ConfigurationField = "trim"|"cylinders"|"drivetrain"|"cab"|"bed";
+export type ConfigurationField = "trim"|"cylinders"|"drivetrain"|"fuelType"|"cab"|"bed";
 export type ConfigurationSources = Partial<Record<ConfigurationField,"reported"|"dealer-confirmed"|"unknown"|"legacy-unverified">>;
 export type ConfirmedConfiguration = { trim?: string; cab?: string; bed?: string; sources?: ConfigurationSources };
-export function configurationSources(before:Record<ConfigurationField,string>,after:Record<ConfigurationField,string>,previous:ConfigurationSources={},hasLegacyConfirmation=false,vinDecoded=true, explicitlyConfirmed: readonly ConfigurationField[]=[]):ConfigurationSources {
+export function configurationSources(before:Partial<Record<ConfigurationField,string>>,after:Partial<Record<ConfigurationField,string>>,previous:ConfigurationSources={},hasLegacyConfirmation=false,vinDecoded=true, explicitlyConfirmed: readonly ConfigurationField[]=[]):ConfigurationSources {
   return Object.fromEntries((Object.keys(after) as ConfigurationField[]).map(key=>[key,!after[key]?"unknown":before[key]!==after[key]||explicitlyConfirmed.includes(key)?"dealer-confirmed":previous[key]||(key==="cab"||key==="bed"?"dealer-confirmed":hasLegacyConfirmation?"legacy-unverified":vinDecoded?"reported":"dealer-confirmed")]));
 }
 /** Only explicit listing labels count. Absence is uncertainty, not a match. */
