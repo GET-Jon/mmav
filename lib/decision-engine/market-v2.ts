@@ -11,6 +11,7 @@ import { resolveVehicleGeneration } from "../vehicle-generations";
 import { deriveAdjustments, exactTrim, type AdjustmentObservation, type ObservedAdjustment } from "./market-adjustments";
 import { compareDerivativeTrim, resolveListingTrim, resolvePricingConfiguration, genericProviderTrim, recoverGenericConfiguration } from "./configuration-resolution";
 import { observedTrimCohorts } from "./observed-trim-cohorts";
+import { reportedSellerCity } from "./seller-geography";
 import type { EngineInput, Evidence } from "./v2";
 
 export type MarketInput = { comps: MarketComp[]; make?:string; model?:string; year: number; mileage: number; fuel?: string|null; drive?: string|null; trim?: string|null; cylinders?:number|null; bodyClass?:string|null; confirmedConfiguration?:ConfirmedConfiguration; assumptions: Assumptions };
@@ -189,9 +190,10 @@ export function estimateMarket(input:MarketInput, trace?:(row:MarketTrace)=>void
       (missingConfig ? .7 : 1)*(m.capped ? .3 : m.reliability==="caution" ? .5 : 1)*
       (c.included?1:.85);
     const peer:Peer={id:c.id,label:[c.year,c.model,candidateTrim].filter(Boolean).join(" "),...(derivativeExact?{resolvedTrim:[input.model,targetConfig.trim].filter(Boolean).join(" ")}:(canRecover||recoverFromGeneric)&&candidateTrim?{resolvedTrim:candidateTrim}:{}),sameConfiguration,derivativeRelevance:derivative?(derivativeExact?3:derivative.same&&!derivative.badgeConflict?2:derivative.badgeMatch&&!derivative.explicitConflict?1:0):undefined,price,weight,close,uncertain:!!missingConfig||identity==="near"||m.capped,yearGap,notes,adjustments:[],classification:close?"Direct":"Directional"};
-    const region=c.region||[details?.city,details?.state].filter(Boolean).join(", ")||"";
+    // A shared search ZIP is not evidence of a shared seller market.
+    const region=reportedSellerCity(c)??"";
     const configuration=[details?.bodyType,details?.engine,details?.transmission,details?.cylinders].map(v=>String(v||"").trim().toLowerCase()).join("|");
-    const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(corePowertrainTrim(candidateTrim,fuel,input.make)),region:region.trim().toLowerCase(),drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(candidateTrim)&&!/^\d+$/.test(exactTrim(candidateTrim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
+    const observation:AdjustmentObservation={id:c.id,year:c.year,trim:exactTrim(corePowertrainTrim(candidateTrim,fuel,input.make)),region,drive:drive||"",fuel:fuel||"",configuration,mileage:c.mileage,price,eligible:!!region&&!!targetTrim&&!/^\d+$/.test(targetTrim)&&!!exactTrim(candidateTrim)&&!/^\d+$/.test(exactTrim(candidateTrim))&&!missingConfig&&!m.capped&&m.reliability==="normal"&&Math.abs(m.mileageDelta)<=40000&&c.qualityScore>=75&&drive===targetDrive&&fuel===targetFuel};
     const old=unique.get(key(c));
     if(!old||peer.weight>old.peer.weight||(peer.weight===old.peer.weight&&peer.price<old.peer.price)){
       if(old)trace?.({id:old.peer.id,stage:"duplicate_removed",reasons:["higher_weight_duplicate_retained"]});

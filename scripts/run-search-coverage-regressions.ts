@@ -1,32 +1,41 @@
-/** Frozen geography-slice sensitivity audit; not a replay of historic provider calls. */
+/** Frozen geographic sensitivity audit; not a replay of historic provider calls.
+ * Keep retrieval-center sensitivity and seller-location sensitivity separate. */
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {replayReview,type ReviewInput} from "../lib/decision-engine/review-snapshot";
-import {estimateMarket,withMarketEstimate} from "../lib/decision-engine/market-v2";
-import {evaluateV2} from "../lib/decision-engine/v2";
 import {reviewSearchCoverage,pricingMarketScope} from "../lib/decision-engine/search-coverage";
+import {reportedSellerCity,reportedSellerState,retrievalCenter} from "../lib/decision-engine/seller-geography";
 assert.deepEqual(reviewSearchCoverage(["29412","29412"],4,8),{searched:1,extraMarketBudget:2,needsCrossCheck:true});
 assert.equal(reviewSearchCoverage(["29412","29201","28201"],4,8).needsCrossCheck,false);
 assert.equal(reviewSearchCoverage(["29412"],0,8).needsCrossCheck,false);
 assert.equal(reviewSearchCoverage(["29412"],2,0).needsCrossCheck,false);
 assert.equal(reviewSearchCoverage([],99,8).extraMarketBudget,3);
-let cases=0,material=0,highSingle=0;
+const groups={retrievalCenter,sellerCity:reportedSellerCity,sellerState:reportedSellerState};
+const stats=()=>({slices:0,maxClose:0,qualified:0,comparable:0,material:0,highSingle:0});
+const totals={retrievalCenter:stats(),sellerCity:stats(),sellerState:stats()};
 for(const path of process.argv.slice(2)){
  const {input}=JSON.parse(readFileSync(path,"utf8")) as {input:ReviewInput};
  const full=replayReview(input);
- const grouping=(c:typeof input.market.comps[number])=>c.regionZip||c.region||"unknown";
- const regions=[...new Set(input.market.comps.map(grouping))];
- for(const region of regions){
-  const subset={...input.market,comps:input.market.comps.filter(c=>grouping(c)===region)};
-  const m=estimateMarket(subset);
-  if(m.closeCount<4||m.retail===null)continue;
-  assert.match(pricingMarketScope(subset,m).description,/concentrated/);
-  const result=evaluateV2(withMarketEstimate(input.decision,m));
-  if(result.adverseCeiling===null||full.snapshot.decision.adverseCeiling===null)continue;
-  const delta=result.adverseCeiling-full.snapshot.decision.adverseCeiling;
-  cases++;if(Math.abs(delta)>=1000)material++;if(m.confidence==="High")highSingle++;
-  console.log(JSON.stringify({file:path.split("/").at(-1),region,close:m.closeCount,confidence:m.confidence,regionalRetail:m.retail,fullRetail:full.marketV2.retail,regionalAdverse:result.adverseCeiling,fullAdverse:full.snapshot.decision.adverseCeiling,delta}));
+ for(const name of Object.keys(groups) as (keyof typeof groups)[]){
+  const grouping=groups[name],s=totals[name];
+  const regions=[...new Set(input.market.comps.map(grouping).filter((v):v is string=>!!v))];
+  for(const region of regions){
+   const market={...input.market,comps:input.market.comps.filter(c=>grouping(c)===region)};
+   const regional=replayReview({...input,market});
+   const m=regional.marketV2;
+   s.slices++;s.maxClose=Math.max(s.maxClose,m.closeCount);
+   if(m.closeCount<4||m.retail===null)continue;
+   s.qualified++;
+   if(name==="sellerCity") assert.equal(pricingMarketScope(market,m).closeMarketCount,1);
+   if(name==="sellerState") assert.equal(pricingMarketScope(market,m).reportedStateCount,1);
+   // Both paths use the same acquisition/clarification/profile pipeline;
+   // a manual override or missing bid ceiling is not a pricing comparison.
+   const comparable=!input.decision.market.manualOverride&&regional.snapshot.decision.adverseCeiling!==null&&full.snapshot.decision.adverseCeiling!==null;
+   const delta=comparable?regional.snapshot.decision.adverseCeiling!-full.snapshot.decision.adverseCeiling!:null;
+   if(delta!==null){s.comparable++;if(Math.abs(delta)>=1000)s.material++;if(m.confidence==="High")s.highSingle++;}
+   console.log(JSON.stringify({file:path.split("/").at(-1),cohort:name,region,close:m.closeCount,confidence:m.confidence,regionalRetail:m.retail,fullRetail:full.marketV2.retail,regionalAdverse:regional.snapshot.decision.adverseCeiling,fullAdverse:full.snapshot.decision.adverseCeiling,delta}));
+  }
  }
 }
-assert.ok(cases>0,"Supply frozen snapshots with regional evidence");
-console.log({cases,material,highSingle});
+console.log(JSON.stringify(totals));
+assert.ok(totals.retrievalCenter.comparable>0,"Insufficient frozen regional retrieval evidence: need at least four close peers and a comparable bid ceiling in one confirmed search-center cohort. Seller-state or seller-city results do not substitute.");

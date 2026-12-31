@@ -3,6 +3,9 @@ import { estimateMarket, withMarketEstimate, type MarketInput } from "../lib/dec
 import { defaultAssumptions } from "../lib/assumptions";
 import { evaluateV2, type EngineInput } from "../lib/decision-engine/v2";
 import { calculateCompSummary } from "../lib/comps";
+import { canAutoAdvanceAfterSearch, canRequestVerdict } from "../lib/decision-engine/market-navigation";
+import { pricingMarketScope } from "../lib/decision-engine/search-coverage";
+import { retrievalCenter, reportedSellerCity } from "../lib/decision-engine/seller-geography";
 import type { MarketComp } from "../types/comps";
 const comp=(id:string,overrides:Partial<MarketComp>={}):MarketComp=>({id,included:true,source:"MarketCheck/API",distance:20,year:2019,model:"Lexus RX",trim:"350",mileage:85000,askingPrice:28000,qualityScore:90,equivalenceTier:"direct",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"},...overrides});
 const input:MarketInput={comps:[],year:2019,mileage:85000,fuel:"Gasoline",drive:"FWD",trim:"350",assumptions:defaultAssumptions};
@@ -58,7 +61,7 @@ assert.equal(withMarketEstimate(mockInput,result),mockInput);
 console.log("Market v2 regressions passed.");
 
 // Matched same-market listing cohorts: 2020 Base -> 2019 Base -> 2019 F Sport.
-const cohort=(year:number,trim:string,ask:number,region="Charleston")=>Array.from({length:4},(_,i)=>comp(year+trim+region+i,{year,trim,region,askingPrice:ask+i*100,mileage:85000+i*1000,equivalenceTier:year===2019&&trim==="350 F Sport"?"direct":"near"}));
+const cohort=(year:number,trim:string,ask:number,region="Charleston")=>Array.from({length:4},(_,i)=>comp(year+trim+region+i,{year,trim,region,regionZip:"29412",marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD",city:region,state:region==="Atlanta"?"GA":"SC"},askingPrice:ask+i*100,mileage:85000+i*1000,equivalenceTier:year===2019&&trim==="350 F Sport"?"direct":"near"}));
 const groups=[...cohort(2020,"350 Base",30000),...cohort(2019,"350 Base",27000),...cohort(2019,"350 F Sport",29000)];
 const subject={make:"Lexus",model:"RX",trim:"350 F Sport"};
 const learned=run(groups,subject);
@@ -74,6 +77,44 @@ const unstable=groups.map(c=>c.year===2019&&c.trim==="350 Base"&&c.id.endsWith("
 assert.equal(run(unstable,subject).peers.find(p=>p.id==="2020350 BaseCharleston0")!.classification,"Directional");
 assert.equal(run([...groups,...cohort(2023,"350 F Sport",42000)],{...subject,year:2021}).peers.some(p=>p.id.startsWith("2023")),false);
 assert.deepEqual(run([...groups].reverse(),subject),learned);
+// The search center can retrieve listings from unrelated seller cities. Do not
+// learn a trim/year premium from coincidental differences in geography.
+const farSeller=groups.map(c=>c.year===2020?{...c,marketCheckDetails:{...c.marketCheckDetails,city:"Atlanta",state:"GA"}}:c);
+assert.equal(run(farSeller,subject).peers.filter(p=>p.id.startsWith("2020")&&p.classification==="Market-adjusted").length,0);
+const missingSeller=groups.map(c=>({...c,marketCheckDetails:{...c.marketCheckDetails,city:null,state:null}}));
+assert.equal(run(missingSeller,subject).adjustedCount,0);
+const multipleSearchCenters=groups.map((c,i)=>({...c,regionZip:String(29410+i),region:"Search "+i}));
+assert.deepEqual(run(multipleSearchCenters,subject),learned,"Same seller city, differing search centers must not prevent a defensible matched adjustment");
+const commonSearch=close.map((c,i)=>({...c,regionZip:"29412",region:"Charleston",marketCheckDetails:{...c.marketCheckDetails,city:i<4?"Charleston":"Savannah",state:i<4?"SC":"GA"}}));
+assert.equal(pricingMarketScope({...input,comps:commonSearch},run(commonSearch)).closeMarketCount,2);
+const unknownSeller=close.map(c=>({...c,regionZip:"29412",region:"Charleston"}));
+assert.match(pricingMarketScope({...input,comps:unknownSeller},run(unknownSeller)).description,/unverified/);
+assert.equal(pricingMarketScope({...input,comps:unknownSeller},run(unknownSeller)).unknownLocationCount,8);
+const mixedLocations=commonSearch.map((c,i)=>i>=5?{...c,marketCheckDetails:{...c.marketCheckDetails,city:null}}:c);
+assert.equal(pricingMarketScope({...input,comps:mixedLocations},run(mixedLocations)).unknownLocationCount,3);
+assert.match(pricingMarketScope({...input,comps:mixedLocations},run(mixedLocations)).description,/3 close peer/);
+assert.equal(retrievalCenter(commonSearch[0]),"29412");
+assert.equal(retrievalCenter({...commonSearch[0],source:"Auto.dev"}),null);
+assert.equal(reportedSellerCity({...commonSearch[0],marketCheckDetails:{city:"National",state:"SC"}}),null);
+console.log("Seller geography: retrieval/seller distinction, unknown locations, and matched-adjustment safeguards passed.");
+// Navigation reflects work actually in progress, not optional recommendations.
+assert.equal(canRequestVerdict(false,false),true);
+assert.equal(canRequestVerdict(true,false),false);
+assert.equal(canRequestVerdict(false,true),false);
+const settled={handedOff:false,automaticPassFinished:false,refinementTracking:false,needsCrossCheck:false};
+assert.equal(canAutoAdvanceAfterSearch(settled),true);
+assert.equal(canAutoAdvanceAfterSearch({...settled,needsCrossCheck:true}),false);
+const automatic={...settled,handedOff:true,automaticPassFinished:true,lastSearch:{origin:"automatic" as const,status:"improved" as const}};
+assert.equal(canAutoAdvanceAfterSearch(automatic),true,"Completed automatic improvement may advance when the other evidence gates allow");
+assert.equal(canAutoAdvanceAfterSearch({...automatic,refinementTracking:true}),false);
+assert.equal(canAutoAdvanceAfterSearch({...automatic,needsCrossCheck:true}),false);
+assert.equal(canAutoAdvanceAfterSearch({...automatic,lastSearch:{origin:"automatic",status:"failed"}}),false);
+assert.equal(canAutoAdvanceAfterSearch({...automatic,lastSearch:{origin:"manual",status:"improved"}}),false);
+assert.equal(canAutoAdvanceAfterSearch({...automatic,lastSearch:undefined}),false);
+assert.equal(canAutoAdvanceAfterSearch({...automatic,automaticPassFinished:false}),false);
+console.log("Market navigation: optional cross-check, completed automatic refinement, manual and failed search safeguards passed.");
+
+
 console.log("Matched trim and year adjustments:",JSON.stringify({adjusted:learned.adjustedCount,retail:learned.retail,example:both.adjustments}));
 // Range sources are distinct; sparse data cannot establish empirical dispersion.
 assert.equal(run(close.slice(0,1)).rangeDiagnostics?.observedLow,null);

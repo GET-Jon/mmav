@@ -13,6 +13,7 @@ import type { Assumptions } from "@/types/assumptions";
 import type { EngineInput } from "@/lib/decision-engine/v2";
 import { estimateMarket, type MarketInput, type MarketTrace } from "@/lib/decision-engine/market-v2";
 import { MIN_REVIEW_SEARCH_MARKETS, reviewSearchCoverage, pricingMarketScope } from "@/lib/decision-engine/search-coverage";
+import { canAutoAdvanceAfterSearch, canRequestVerdict } from "@/lib/decision-engine/market-navigation";
 import { EngineComparison } from "@/components/evaluation/engine-comparison";
 import { PurchasingPreferencesEditor } from "@/components/settings/purchasing-preferences-editor";
 import { DealSourcesEditor } from "@/components/evaluation/deal-sources-editor";
@@ -4295,7 +4296,7 @@ export function EvaluationWorkspace({
 
   async function continueToVerdict() {
     setAutoVerdictArmed(false);
-    if (verdictTransitioning || evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading) return;
+    if (!canRequestVerdict(evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading, verdictTransitioning)) return;
 
     setUsageLimitMessage("");
     setVerdictTransitioning(true);
@@ -5800,7 +5801,7 @@ export function EvaluationWorkspace({
   // Start the single budgeted improvement pass once the initial market results
   // have settled. The key prevents repeated provider calls on re-renders.
   useEffect(() => {
-    if (activeStage !== "market" || restoredSearchInterrupted || configurationSearchPending || (familyLabelInTrim && !configurationValues.drivetrain) || !marketCheckSearchMeta || marketCheckLoading ||
+    if (activeStage !== "market" || verdictTransitioning || configurationDialogOpen || compMarketEditorOpen || restoredSearchInterrupted || configurationSearchPending || (familyLabelInTrim && !configurationValues.drivetrain) || !marketCheckSearchMeta || marketCheckLoading ||
         evaluationRunning || compSearchImproving || autoDevDiscoveryLoading || compSearchHandedOff ||
         automaticCompSearchCompleted || !draftReady || !targetMileage ||
         (primaryMarket && searchCoverage.needsCrossCheck ? automaticMarketPassFinished : (
@@ -5814,7 +5815,7 @@ export function EvaluationWorkspace({
   // Runs when initial MarketCheck results finish; internal guards prevent repeat requests.
   }, [activeStage, marketCheckLoading, evaluationRunning, compSearchImproving, autoDevDiscoveryLoading,
       marketCheckSearchMeta, compSearchHandedOff, automaticCompSearchCompleted,
-      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage, configurationSearchPending, restoredSearchInterrupted]);
+      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage, configurationSearchPending, restoredSearchInterrupted, verdictTransitioning, configurationDialogOpen, compMarketEditorOpen, familyLabelInTrim, configurationValues.drivetrain]);
 
   const compActionButtonLabels: Record<string, string> = {
     "expand-geography": "Search Additional Nearby Markets →",
@@ -5835,8 +5836,9 @@ export function EvaluationWorkspace({
   const marketSearchInProgress = evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading;
   const marketConfidence=primaryMarket?.confidence ?? (compSummary.includedCount ? compSummary.confidence : "None");
   const continuePrimary=marketConfidence==="High"||marketConfidence==="Medium"||sufficientPricingDepth;
-  const crossCheckPending=Boolean(primaryMarket && searchCoverage.needsCrossCheck && !automaticMarketPassFinished && !compSearchHandedOff && !automaticCompSearchCompleted);
-  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && draftReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : !needsCompSearch) && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && !compSearchHandedOff && !crossCheckPending && lastSearch?.status!=="failed" && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : compSummary.includedCount>0 && finalTargetUsed>0) && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
+  const crossCheckRecommended=Boolean(primaryMarket && searchCoverage.needsCrossCheck);
+  const autoSearchSettled=canAutoAdvanceAfterSearch({handedOff:compSearchHandedOff,automaticPassFinished:automaticMarketPassFinished,refinementTracking,needsCrossCheck:crossCheckRecommended,lastSearch});
+  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && draftReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : !needsCompSearch) && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && autoSearchSettled && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : compSummary.includedCount>0 && finalTargetUsed>0) && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
   useEffect(()=>{
     if(!autoVerdictReady)return;
     const timer=window.setTimeout(()=>{void continueToVerdict();},850);
@@ -8456,9 +8458,10 @@ export function EvaluationWorkspace({
                       {activeStage === "market" ? (<>
                         {autoVerdictReady ? <p role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs font-bold text-emerald-800">✓ Strong pricing evidence established. Opening Verdict… <button type="button" onClick={()=>setAutoVerdictArmed(false)} className="ml-2 underline">Stay here</button></p> : (marketConfidence==="Low" || marketConfidence==="None" || configurationSearchPending || !vehicleTrim || lastSearch?.status==="failed") && <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900"><strong>{lastSearch?.status==="failed"?"Search interrupted.":configurationSearchPending?"Additional national search available.":!vehicleTrim?"Confirm vehicle configuration.":sufficientPricingDepth?"Prices vary across close matches.":"Limited pricing evidence."}</strong> <button type="button" onClick={()=>{setAutoVerdictArmed(false);openConfigurationDialog();}} className="font-bold text-blue-700 underline">{confirmedConfiguration?.trim?"Edit vehicle details →":"Confirm vehicle details →"}</button></div>}
                         <details className="mt-3 text-xs text-slate-600"><summary className="cursor-pointer font-bold text-blue-700" onClick={()=>setAutoVerdictArmed(false)}>Market evidence &amp; methodology</summary><div className="mt-2 space-y-2 rounded-lg border border-slate-200 p-3"><p>{coverageDisclosure}</p><p>Price variability: {primaryMarket?.diagnostics?.variability??"Unknown"}. Adjusted asking prices, not completed sales.</p>{lastSearch&&<p>{lastSearch.status==="failed"?"Search interrupted; existing evidence retained.":`Search updated: ${lastSearch.afterSelected} pricing listings · ${lastSearch.primaryDelta} new close peers.`}</p>}{configurationSearchNotice&&<p>{configurationSearchNotice}</p>}{configurationReassessed&&<p>Configuration reassessed using existing listings; no new search.</p>}{(primaryMarket?primaryMarket.reasons:compSummary.confidenceReasons||[]).map((reason,i)=><p key={i}>{reason}</p>)}</div></details>
+                        {crossCheckRecommended && !autoVerdictReady && <p className="mt-3 text-xs text-slate-600">An additional regional cross-check is available. You can continue with the current evidence or review search options.</p>}
                         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                           <button type="button" onClick={()=>{setAutoVerdictArmed(false);openCompMarketEditor();}} className={`flex-1 rounded-lg px-4 py-2.5 text-xs font-black ${continuePrimary?"border border-blue-200 bg-white text-blue-700":"bg-blue-700 text-white"}`}>{sufficientPricingDepth?"Review Evidence":"Improve Search"}</button>
-                          <button type="button" onClick={()=>void continueToVerdict()} disabled={verdictTransitioning||crossCheckPending||marketSearchInProgress} className={`flex-1 rounded-lg px-4 py-2.5 text-xs font-black disabled:opacity-50 ${continuePrimary?"bg-blue-700 text-white":"border border-blue-200 bg-white text-blue-700"}`}>{verdictTransitioning?"Opening Verdict…":marketConfidence==="None"?"Review Without Valuation":"Continue to Verdict →"}</button>
+                          <button type="button" onClick={()=>void continueToVerdict()} disabled={!canRequestVerdict(marketSearchInProgress,verdictTransitioning)} className={`flex-1 rounded-lg px-4 py-2.5 text-xs font-black disabled:opacity-50 ${continuePrimary?"bg-blue-700 text-white":"border border-blue-200 bg-white text-blue-700"}`}>{verdictTransitioning?"Opening Verdict…":marketConfidence==="None"?"Review Without Valuation":"Continue to Verdict →"}</button>
                         </div>
                         {usageLimitMessage ? (
                           <div className="mt-3 flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-5 text-amber-900 sm:flex-row sm:items-center sm:justify-between">
