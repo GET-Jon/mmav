@@ -70,7 +70,10 @@ export type CompSettings = {
   maxSpreadForHighConfidence: number;
 };
 
+import type { DealerPurchasingProfile } from "../lib/dealer-fit/calculate-profile-fit";
+
 export type Assumptions = {
+  purchasingProfile?: DealerPurchasingProfile;
   bidSettings: BidSettings;
   costDefaults: CostDefault[];
   conditionRules: ConditionRule[];

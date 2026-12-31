@@ -1,3 +1,4 @@
+import { authorityEnabled, projectAuthority } from "@/lib/decision-engine/authority";
 import { redirect } from "next/navigation";
 
 import {
@@ -64,7 +65,7 @@ async function loadInsightsData(userId: string) {
         decision,
         risk_grade,
         auction_site,
-        created_by
+        created_by${authorityEnabled() ? ",authoritative_decision:payload->authoritativeDecision" : ""}
       `,
       )
       .eq("company_id", company.companyId)
@@ -87,12 +88,16 @@ async function loadInsightsData(userId: string) {
     ]),
   );
 
-  const evaluations = (evaluationsResult.data || []).map((row) => ({
-    ...row,
+  const rows = (evaluationsResult.data || []) as unknown as (Omit<InsightEvaluation,"created_by_label"> & {authoritative_decision?:unknown})[];
+  const evaluations = rows.map((row) => {
+    const {authoritative_decision,...base}=row;
+    const {canonical_review: _review,...projected}=projectAuthority(base,authoritative_decision);
+    return ({
+    ...projected,
     created_by_label: row.created_by
       ? labelsByUserId.get(row.created_by) || "Unknown"
       : "Unknown",
-  })) as InsightEvaluation[];
+  }); }) as InsightEvaluation[];
 
   return { company, evaluations };
 }

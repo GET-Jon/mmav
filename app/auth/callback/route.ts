@@ -1,13 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 
-function safeDestination(value: string | null) {
-  // Only allow local paths; redirects must stay on the browser's current host.
-  if (!value || !value.startsWith("/") || value.startsWith("//") || /[\\\r\n]/.test(value)) {
-    return "/";
-  }
-  return value;
-}
+import { safeAuthDestination } from "@/lib/supabase/safe-auth-destination";
 
 function localRedirect(destination: string) {
   // Netlify's internal request URL can be the deploy permalink rather than the
@@ -23,7 +17,7 @@ export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
   const tokenHash = request.nextUrl.searchParams.get("token_hash");
   const type = request.nextUrl.searchParams.get("type");
-  const next = safeDestination(request.nextUrl.searchParams.get("next"));
+  const next = safeAuthDestination(request.nextUrl.searchParams.get("next"));
   const response = localRedirect(next);
 
   const supabase = createServerClient(

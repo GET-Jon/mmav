@@ -1,3 +1,6 @@
+import { completeAuthorityEvaluation, CompletionError } from "@/lib/billing/authority-completion";
+import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { authorityEnabled, authorityFields, recomputeAuthority, type AuthorityRecord } from "@/lib/decision-engine/authority";
 import { NextResponse } from "next/server";
 import { createTraceId, recordSystemEvent } from "@/lib/observability/telemetry";
 import { recordPrediction } from "@/lib/lot-logic-intelligence";
@@ -44,6 +47,8 @@ async function recordEvaluationPredictions(args: {
 }) {
   const { supabase, companyId, userId, evaluationId, body, row } = args;
   const valuation = toRecord(body.valuation);
+  const canonical = body.authoritativeDecision as AuthorityRecord | undefined;
+  const decisionFields = canonical ? authorityFields(canonical.snapshot) : null;
   const valuationInput = toRecord(body.valuationInput);
   const conditionAnalysis = toRecord(body.conditionAnalysis);
   const modelName = (process.env.AI_MODEL ?? "gemini-3.1-flash-lite")
@@ -65,14 +70,14 @@ async function recordEvaluationPredictions(args: {
     },
     auctionSite: row.auction_site,
     currentBid: toNumber(valuationInput.currentBid),
-    targetRetail: toNumber(valuationInput.targetResaleUsed),
+    targetRetail: decisionFields ? decisionFields.target_resale_used : toNumber(valuationInput.targetResaleUsed),
     riskGrade: row.risk_grade,
   };
 
   const writes: Promise<unknown>[] = [];
 
   if (
-    toNumber(valuation.safeBid) !== null ||
+    canonical || toNumber(valuation.safeBid) !== null ||
     toNumber(valuation.maxSmartBid) !== null ||
     toNumber(valuation.stretchBid) !== null
   ) {
@@ -83,19 +88,20 @@ async function recordEvaluationPredictions(args: {
         predictionType: "bid",
         subjectKey: evaluationSubjectKey("bid", make, model),
         predictedValue: {
-          safeBid: toNumber(valuation.safeBid),
-          maxSmartBid: toNumber(valuation.maxSmartBid),
-          stretchBid: toNumber(valuation.stretchBid),
-          expectedGrossProfit: toNumber(valuation.expectedGrossProfit),
-          decision: toStringOrNull(valuation.decision),
+          safeBid: decisionFields ? decisionFields.safe_bid : toNumber(valuation.safeBid),
+          maxSmartBid: decisionFields ? decisionFields.max_smart_bid : toNumber(valuation.maxSmartBid),
+          stretchBid: decisionFields ? null : toNumber(valuation.stretchBid),
+          expectedGrossProfit: decisionFields ? decisionFields.expected_gross_profit : toNumber(valuation.expectedGrossProfit),
+          decision: decisionFields ? decisionFields.decision : toStringOrNull(valuation.decision),
+          ...(canonical ? {decisionSchema:canonical.schema} : {}),
           riskGrade: toStringOrNull(valuation.riskGrade),
-          finalRetailTarget: toNumber(
+          finalRetailTarget: decisionFields ? decisionFields.target_resale_used : toNumber(
             body.finalRetailTarget ?? valuationInput.targetResaleUsed,
           ),
         },
         modelProvider: process.env.AI_PROVIDER ?? "google",
         modelName,
-        promptVersion: "evaluator-v15-intelligence-1",
+        promptVersion: canonical ? "lot-logic-authoritative-decision/v1" : "evaluator-v15-intelligence-1",
         contextSnapshot,
         createdBy: userId,
       }),
@@ -164,7 +170,33 @@ export async function POST(request: Request) {
 
     const supabase = await createSupabaseServerAuthClient();
     const company = await getCurrentCompanyForUser(supabase, user.id);
+    // This route is the trusted writer for the saved evaluation payload.
+    // Keep the authenticated tenant lookup and explicit company filters; only
+    // the table write uses the service role, not the caller-supplied company.
+    const evaluationWriter = createSupabaseAdminClient();
 
+    // The server owns this field. Reject stale/mixed clients, rather than
+    // silently saving 1.0 while the browser displayed 2.0.
+    delete body.authoritativeDecision;
+    delete body.authorityEvidence;
+    delete body.authorityCompletion;
+    if (authorityEnabled()) {
+      let result;
+      try {
+        result = recomputeAuthority(body);
+        body.authoritativeDecision = result.authoritativeDecision;
+        body.authorityEvidence = result.authorityEvidence;
+        body.valuation = result.legacy;
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid decision inputs." }, { status: 422 });
+      }
+      // Enforce the same completion gate even when a priced result was refined
+      // from an unpriced Verdict or the browser skipped the transition.
+      body.authorityCompletion=await completeAuthorityEvaluation(evaluationWriter,user.id,body,result.completionEvidence,company.companyId);
+    } else if (body.decisionAuthorityInput) {
+      return NextResponse.json({ error: "Decision engine version changed. Refresh before saving." }, { status: 409 });
+    }
+    delete body.decisionAuthorityInput;
     const id = toStringOrNull(body.id);
 
     const decodedVehicle = toRecord(body.decodedVehicle);
@@ -174,7 +206,8 @@ export async function POST(request: Request) {
 
     const row: JsonRecord = {
       company_id: company.companyId,
-      status: toStringOrNull(body.status) ?? "watching",
+      // Pipeline status has its own endpoint; a routine re-save must not reset it.
+      ...(!id ? { status: "watching" } : {}),
 
       vin: toStringOrNull(decodedVehicle.vin ?? body.vin),
       vehicle_title: toStringOrNull(body.vehicleTitle),
@@ -206,7 +239,7 @@ export async function POST(request: Request) {
     };
 
     if (id) {
-      const { data, error } = await supabase
+      const { data, error } = await evaluationWriter
         .from("auction_evaluations")
         .update(row)
         .eq("id", id)
@@ -247,11 +280,12 @@ export async function POST(request: Request) {
         id: data.id,
         savedAt: data.updated_at,
         mode: "updated",
+        ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision,authorityCompletion:body.authorityCompletion} : {}),
         traceId,
       });
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await evaluationWriter
       .from("auction_evaluations")
       .insert({
         ...row,
@@ -293,9 +327,11 @@ export async function POST(request: Request) {
       id: data.id,
       savedAt: data.created_at,
       mode: "created",
+      ...(body.authoritativeDecision ? {authoritativeDecision:body.authoritativeDecision,authorityCompletion:body.authorityCompletion} : {}),
       traceId,
     });
   } catch (error) {
+    if(error instanceof CompletionError) return NextResponse.json({error:error.message,code:error.code},{status:error.status});
     await recordSystemEvent({
       traceId,
       subsystem: "evaluator",

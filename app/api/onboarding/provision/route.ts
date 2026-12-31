@@ -1,4 +1,4 @@
-import { saveDealershipProfile, validateDealershipProfile } from "@/lib/company/dealership-profile";
+import { loadCompanyAssumptions, saveDealershipProfile, validateDealershipProfile } from "@/lib/company/dealership-profile";
 import { NextResponse } from "next/server";
 
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
@@ -50,16 +50,18 @@ async function ensureCompanyDefaults(
 
   const billingWrite = existingBilling?.company_id
     ? Promise.resolve({ error: null })
-    : admin.from("company_billing_accounts").insert({
+    : admin.from("company_billing_accounts").upsert({
         company_id: companyId,
         status: "trialing",
         plan_key: "starter",
         trial_ends_at: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
-      });
+      }, { onConflict: "company_id", ignoreDuplicates: true });
 
   const seedResults = await Promise.all([
     billingWrite,
-    admin.from("company_entitlements").upsert(
+    existingBilling?.status && existingBilling.status !== "trialing"
+      ? Promise.resolve({ error: null })
+      : admin.from("company_entitlements").upsert(
       {
         company_id: companyId,
         plan_key: "starter",
@@ -70,7 +72,7 @@ async function ensureCompanyDefaults(
         insights_enabled: true,
         advanced_market_expansion_enabled: true,
       },
-      { onConflict: "company_id" },
+      { onConflict: "company_id", ignoreDuplicates: true },
     ),
     admin.from("company_api_settings").upsert(
       {
@@ -83,7 +85,7 @@ async function ensureCompanyDefaults(
         created_by: userId,
         updated_by: userId,
       },
-      { onConflict: "company_id,provider" },
+      { onConflict: "company_id,provider", ignoreDuplicates: true },
     ),
   ]);
 
@@ -98,12 +100,14 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json().catch(() => ({})) as { zip?: unknown; websiteUrl?: unknown };
-  let profile;
-  try {
-    profile = validateDealershipProfile(body.zip ?? user.user_metadata?.dealership_zip, body.websiteUrl ?? user.user_metadata?.dealership_website);
-  } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Set your dealership ZIP to continue.", code: "DEALERSHIP_PROFILE_REQUIRED" }, { status: 400 });
-  }
+  const profileInput = () => validateDealershipProfile(
+    body.zip ?? user.user_metadata?.dealership_zip,
+    body.websiteUrl ?? user.user_metadata?.dealership_website,
+  );
+  const profileError = (error: unknown) => NextResponse.json({
+    error: error instanceof Error ? error.message : "Set your dealership ZIP to continue.",
+    code: "DEALERSHIP_PROFILE_REQUIRED",
+  }, { status: 400 });
 
   const admin = createSupabaseAdminClient();
 
@@ -154,8 +158,23 @@ export async function POST(request: Request) {
     }
 
     try {
-      await ensureCompanyDefaults(admin, String(existingCompany.id), user.id);
-      await saveDealershipProfile(admin, String(existingCompany.id), user.id, profile, String(existingCompany.slug || ""));
+      // Setup is resumable, not a settings editor. Never replace an existing
+      // dealership profile, paid plan, or provider budget from stale signup data.
+      if (existingMembership.role === "company_admin") {
+        const companyId = String(existingCompany.id);
+        const companySlug = String(existingCompany.slug || "");
+        const saved = await loadCompanyAssumptions(admin, companyId, companySlug);
+        let needsProfile = false;
+        try { validateDealershipProfile(saved.profile.zip, saved.profile.websiteUrl); }
+        catch { needsProfile = true; }
+        if (needsProfile) {
+          let profile;
+          try { profile = profileInput(); }
+          catch (error) { return profileError(error); }
+          await saveDealershipProfile(admin, companyId, user.id, profile, companySlug);
+        }
+        if (isRetryOfPublicSignup) await ensureCompanyDefaults(admin, companyId, user.id);
+      }
     } catch (error) {
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Workspace defaults failed." },
@@ -178,6 +197,10 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+
+  let profile;
+  try { profile = profileInput(); }
+  catch (error) { return profileError(error); }
 
   const slug = await uniqueCompanySlug(admin, companyName);
 

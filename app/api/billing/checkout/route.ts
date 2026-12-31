@@ -28,11 +28,12 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as { planKey?: string; returnTo?: string };
     returnToEvaluator = body.returnTo === "/evaluate";
     const requested = String(body?.planKey || "starter").trim().toLowerCase();
-    if (requested === "dealer" || requested === "dealer_pro") {
-      requestedPlan = requested;
+    if (requested !== "starter" && requested !== "dealer" && requested !== "dealer_pro") {
+      return NextResponse.json({error:"Choose a valid subscription plan."},{status:400});
     }
+    requestedPlan = requested;
   } catch {
-    requestedPlan = "starter";
+    return NextResponse.json({error:"Invalid checkout request."},{status:400});
   }
 
   const priceId = stripePriceIdForPlan(requestedPlan);
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
 
   if (
     billing?.stripe_subscription_id &&
-    ["trialing", "active", "past_due"].includes(String(billing.status))
+    ["trialing", "active", "past_due", "unpaid", "paused"].includes(String(billing.status))
   ) {
     return NextResponse.json(
       { error: "This company already has a subscription. Use Manage billing." },

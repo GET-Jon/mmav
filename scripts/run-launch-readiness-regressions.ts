@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { replayReview, type ReviewInput } from "../lib/decision-engine/review-snapshot";
+import { recomputeAuthority, projectAuthority, authorityFields, sameAcquisitionSnapshot, authorityCompletionEvidence } from "../lib/decision-engine/authority";
+import { excludeSubjectVinComps } from "../lib/autodev/qualified-comps";
+import { calculateValuation } from "../lib/valuation";
+import { acquisitionReview, readSavedReview } from "../lib/decision-engine/acquisition-review";
+import { assessMarketability } from "../lib/decision-engine/marketability";
+import { compareEconomics } from "../lib/decision-engine/comparison";
+import { defaultAssumptions } from "../lib/assumptions";
+import { estimateMarket } from "../lib/decision-engine/market-v2";
+import type { MarketComp } from "../types/comps";
+const comp=(id:string,days:number,patch:Partial<MarketComp>={}):MarketComp=>({id,year:2020,model:"RX",trim:"350",mileage:80000,askingPrice:26000,qualityScore:95,distance:10,included:true,source:"MarketCheck/API",equivalenceTier:"direct",marketDays:days,marketCheckDetails:{fuelType:"Gasoline",drivetrain:"FWD"},...patch});
+const market={year:2020,mileage:80000,trim:"350",fuel:"Gasoline",drive:"FWD",assumptions:defaultAssumptions,comps:[comp("a",5),comp("b",10),comp("c",15),comp("excluded",999,{dealerDecision:"exclude"}),comp("near",400,{equivalenceTier:"near"})]};
+const estimate=estimateMarket(market);
+const active=assessMarketability(market,estimate,{activeAge:200});
+assert.equal(active.activeMedian,10);
+assert.equal(active.activeCount,3);
+assert.equal(active.label,"Active listings only");
+assert.equal(active.nextAction,null);
+assert.match(active.caution,/cannot establish demand/);
+assert.equal(assessMarketability(market,estimate,{soldMedian:12,historicalSoldCount:7,source:"marketcheck-past-90-days"}).historicalTypicalDays,null);
+assert.equal(assessMarketability(market,estimate,{soldMedian:12,historicalSoldCount:20}).historicalTypicalDays,null);
+assert.equal(assessMarketability(market,estimate,{soldMedian:90,historicalSoldCount:8,source:"marketcheck-past-90-days"}).historicalTypicalDays,90);
+const empty={...market,comps:[]};
+assert.equal(assessMarketability(empty,estimateMarket(empty)).label,"Insufficient timing evidence");
+assert.equal(readSavedReview(null),null);
+assert.deepEqual(authorityCompletionEvidence(null),{hasUsableValuation:false,valuationCompCount:0});
+assert.equal(readSavedReview({schema:"unrecognized",decision:{verdict:"Worth pursuing"}}),null);
+assert.equal(readSavedReview({schema:"lot-logic-acquisition-review/v1",decision:{verdict:"Worth pursuing"}}),null);
+let count=0;
+for(const file of process.argv.slice(2)){
+  const {input}=JSON.parse(readFileSync(file,"utf8")) as {input:ReviewInput};
+  const replay=replayReview(input);
+  const live=acquisitionReview(input.market,input.decision,replay.legacy,input.display.legacyScore,input.timing??{activeAge:input.display.activeAge,soldMedian:input.display.soldMedian});
+  const saved=readSavedReview(JSON.parse(JSON.stringify({shadowDecisionV2:live.snapshot})).shadowDecisionV2);
+  assert.deepEqual(saved,replay.snapshot);
+  assert.equal(saved?.decision.verdict,replay.comparison.result.verdict);
+  assert.equal(saved?.retail,replay.comparison.expected?.resale??null);
+  assert.equal(saved?.profit,replay.comparison.profit);
+  const old=compareEconomics(replay.v2Input,replay.legacy,input.display.legacyScore);
+  assert.deepEqual(replay.comparison.result.scenarios,old.result.scenarios);
+  assert.equal(replay.comparison.result.verdict,old.result.verdict);
+  assert.equal(replay.marketability.historicalTypicalDays,null);
+  console.log(file.split("/").at(-1),JSON.stringify(replay.marketability),saved?.decision.verdict);
+  // Replay today's client contract against the real server calculation.
+  const {comps,assumptions,...vehicle}=input.market;
+  const {valuation,...decision}=input.decision;
+  const legacyNow=calculateValuation(valuation,assumptions);
+  const decisionNow={...decision,searching:false,purchasingProfile:assumptions.purchasingProfile??null,
+    minimumProfit:assumptions.bidSettings.minimumTargetProfit,condition:{...decision.condition,riskGrade:legacyNow.riskGrade}};
+  const timing=input.timing??{activeAge:input.display.activeAge,soldMedian:input.display.soldMedian};
+  const responses=input.clarificationMode==="applied-v1" ? input.clarificationResponses : undefined;
+  const current=acquisitionReview({...vehicle,comps:excludeSubjectVinComps(comps,""),assumptions},{...decisionNow,valuation},legacyNow,null,timing,undefined,{context:input.clarificationContext,responses});
+  const expected=current.snapshot;
+  const usage=authorityCompletionEvidence(current);
+  if(usage.hasUsableValuation){assert.equal(usage.valuationCompCount,current.marketV2.count);assert.ok(current.marketV2.retail!>0);assert.ok(expected.retail!>0);}else assert.equal(usage.valuationCompCount,0);
+  const body={manualVehicle:{year:String(vehicle.year),make:vehicle.make,model:vehicle.model,trim:vehicle.trim},targetMileage:vehicle.mileage,valuationInput:valuation,
+    finalTargetOverride:decisionNow.market.manualOverride?valuation.targetResaleUsed:null,comps,assumptionsSnapshot:assumptions,
+    decisionAuthorityInput:{market:vehicle,decision:decisionNow,timing,context:input.clarificationContext,responses,expected}};
+  const authority=recomputeAuthority(JSON.parse(JSON.stringify(body))).authoritativeDecision;
+  assert.ok(sameAcquisitionSnapshot(authority.snapshot,expected));
+  const projected=projectAuthority({decision:legacyNow.decision},authority,true);
+  assert.equal(projected.decision,authority.snapshot.decision.verdict);
+  assert.equal(projected.canonical_review?.retail,authorityFields(expected).target_resale_used);
+  assert.equal(projected.canonical_review?.profit,authorityFields(expected).expected_gross_profit);
+  count++;
+}
+assert.ok(count>0,"Supply frozen benchmark snapshots");
+console.log("Launch readiness checks passed: "+count+" frozen evaluator-to-saved-pipeline round trips, server authority parity and timing edge cases");

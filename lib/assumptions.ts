@@ -1,4 +1,19 @@
 import type { Assumptions } from "@/types/assumptions";
+import type { DealerPurchasingProfile } from "./dealer-fit/calculate-profile-fit";
+
+export function normalizePurchasingProfile(input: unknown): DealerPurchasingProfile {
+  const p = input && typeof input === "object" ? input as Record<string, unknown> : {};
+  const list = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((s): s is string => typeof s === "string").map(s => s.trim().slice(0,80)).filter(Boolean))].slice(0,100) : [];
+  const integer = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : undefined;
+  const minYear = integer(p.minYear, 1886, 2100), maxYear = integer(p.maxYear, 1886, 2100);
+  return {
+    preferredMakes: list(p.preferredMakes),
+    excludedMakes: list(p.excludedMakes),
+    preferredBodyClasses: list(p.preferredBodyClasses),
+    ...(minYear !== undefined && maxYear !== undefined && minYear > maxYear ? {} : {minYear, maxYear}),
+    maxMileage: integer(p.maxMileage, 0, 2000000),
+  };
+}
 
 export const defaultAssumptions: Assumptions = {
   bidSettings: {
@@ -297,6 +312,7 @@ export function normalizeAssumptions(input: unknown): Assumptions {
       : {};
 
   return {
+    purchasingProfile: normalizePurchasingProfile(candidate.purchasingProfile),
     bidSettings: {
       ...defaultAssumptions.bidSettings,
       ...(candidate.bidSettings || {}),
