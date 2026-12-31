@@ -67,7 +67,11 @@ export function recomputeAuthority(body: Record<string, unknown>) {
     throw new Error("Incomplete or invalid 2.0 decision inputs. Reopen the evaluation and try again.");
   const decoded=record(body.decodedVehicle), manual=record(body.manualVehicle);
   const subjectYear=Number(decoded.year || manual.year);
-  if(subjectYear!==request.market.year) throw new Error("Vehicle identity changed. Review the evaluation before saving.");
+  const normalizeIdentity=(value:unknown)=>typeof value==="string"?value.trim().toUpperCase().replace(/\s+/g," "):"";
+  if(subjectYear!==request.market.year ||
+      normalizeIdentity(decoded.make||manual.make)!==normalizeIdentity(request.market.make) ||
+      normalizeIdentity(decoded.model||manual.model)!==normalizeIdentity(request.market.model))
+    throw new Error("Vehicle identity changed. Review the evaluation before saving.");
   const manualOverride=finite(body.finalTargetOverride)&&body.finalTargetOverride>0;
   if(request.decision.market.manualOverride!==manualOverride ||
       (manualOverride && valuation.targetResaleUsed!==body.finalTargetOverride))

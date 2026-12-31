@@ -94,7 +94,12 @@ const supabase = {from: (table:string)=>new Query(table),rpc:async(name:string,p
   assert.equal(name,"commit_lot_logic_evaluation_completion");
   const company=p.p_company_id,subject=p.p_subject_key;
   const events=rows.company_usage_events.filter(e=>e.company_id===company&&e.event_type==="evaluation_completed");
-  if(events.some(e=>e.subject_key===subject)) return {data:"already_recorded",error:null};
+  const existing=events.find(e=>e.subject_key===subject);
+  if(existing){
+    if(existing.metadata?.vehicleIdentity&&existing.metadata.vehicleIdentity!==p.p_vehicle_identity) return {data:"subject_changed",error:null};
+    existing.metadata={...existing.metadata,vehicleIdentity:p.p_vehicle_identity};
+    return {data:"already_recorded",error:null};
+  }
   if(retryOnce){retryOnce=false;return {data:"retry",error:null};}
   const gift=rows.company_entitlements.find(e=>e.company_id===company)!;
   const recover=rows.company_evaluation_credit_ledger.some(e=>e.company_id===company&&e.subject_key===subject&&e.delta<0);
@@ -103,7 +108,7 @@ const supabase = {from: (table:string)=>new Query(table),rpc:async(name:string,p
     if(events.length!==p.p_expected_used||gift.gifted_evaluations!==p.p_expected_gift_balance) return {data:"retry",error:null};
     if(p.p_use_gift){gift.gifted_evaluations--;rows.company_evaluation_credit_ledger.push({company_id:company,subject_key:subject,delta:-1});}
   }
-  rows.company_usage_events.push({company_id:company,subject_key:subject,event_type:"evaluation_completed",units:1,idempotency_key:"evaluation_completed:"+subject,created_at:new Date().toISOString()});
+  rows.company_usage_events.push({company_id:company,subject_key:subject,event_type:"evaluation_completed",units:1,idempotency_key:"evaluation_completed:"+subject,metadata:{vehicleIdentity:p.p_vehicle_identity},created_at:new Date().toISOString()});
   return {data:"recorded",error:null};
 }} as unknown as SupabaseClient;
 let user: {id:string;email:string;user_metadata?:Row}|null = {id:"user-a",email:"a@example.invalid"};
@@ -264,6 +269,13 @@ async function main() {
   assert.equal((await completeRoute(request(refined))).status,200);
   assert.equal(rows.company_usage_events.filter(r=>r.company_id==="a"&&r.subject_key==="evaluation:refinement-fixture").length,1);
   assert.equal((await save(request({...refined,evaluationUsageId:"changed-subject"}))).status,409);
+  // A newly supplied session ID must not reuse a completed credit for another VIN.
+  const alternateVehicle={...refined,id:null,vin:"1ABCDEFGHJKLMNPR2",decodedVehicle:{...refined.decodedVehicle,vin:"1ABCDEFGHJKLMNPR2"}};
+  assert.equal((await completeRoute(request(alternateVehicle))).status,409,"different vehicle must not reuse a completed session");
+  assert.equal((await completeRoute(request({...refined,decodedVehicle:{...refined.decodedVehicle,model:"Camry"}}))).status,422,"market subject must agree with declared vehicle");
+  assert.equal((await completeRoute(request({...refined,decodedVehicle:{...refined.decodedVehicle,make:"TOYOTA"}}))).status,200,"case-only correction is not a different vehicle");
+  assert.equal((await save(request(alternateVehicle))).status,409,"direct save must enforce the same vehicle binding");
+  assert.equal((await completeRoute(request({...alternateVehicle,id:unpricedId}))).status,409,"saved vehicle cannot be replaced while preserving its receipt");
   selectUser("b");assert.equal((await completeRoute(request(refined))).status,404);
   selectUser("a");
   const orphan={...refined,id:null,evaluationUsageId:"orphan-fixture"};

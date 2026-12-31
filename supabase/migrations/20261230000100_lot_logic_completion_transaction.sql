@@ -11,7 +11,8 @@ create or replace function public.commit_lot_logic_evaluation_completion(
   p_valid_until timestamptz,
   p_use_gift boolean,
   p_recovery_only boolean,
-  p_comp_count integer
+  p_comp_count integer,
+  p_vehicle_identity text
 ) returns text
 language plpgsql
 security definer
@@ -24,7 +25,8 @@ declare
   v_recover boolean;
   v_subject text := nullif(btrim(p_subject_key), '');
 begin
-  if v_subject is null or length(v_subject)>140 or p_comp_count is null or p_comp_count<1 then
+  if v_subject is null or length(v_subject)>140 or p_comp_count is null or p_comp_count<1
+    or p_vehicle_identity is null or p_vehicle_identity !~ '^[a-f0-9]{64}$' then
     raise exception 'Invalid completion evidence';
   end if;
 
@@ -37,7 +39,21 @@ begin
   if exists (
     select 1 from public.company_usage_events e
     where e.company_id=p_company_id and e.event_type='evaluation_completed' and e.subject_key=v_subject and e.units>0
-  ) then return 'already_recorded'; end if;
+  ) then
+    -- Never allow a second vehicle to spend an already completed session.
+    -- Pre-authority receipts lack a binding; claim one atomically on first reuse.
+    if exists (
+      select 1 from public.company_usage_events e
+      where e.company_id=p_company_id and e.event_type='evaluation_completed' and e.subject_key=v_subject
+        and e.units>0 and e.metadata->>'vehicleIdentity' is not null
+        and e.metadata->>'vehicleIdentity'<>p_vehicle_identity
+    ) then return 'subject_changed'; end if;
+    update public.company_usage_events e
+      set metadata=e.metadata||jsonb_build_object('vehicleIdentity',p_vehicle_identity)
+      where e.company_id=p_company_id and e.event_type='evaluation_completed' and e.subject_key=v_subject
+        and e.units>0 and e.metadata->>'vehicleIdentity' is null;
+    return 'already_recorded';
+  end if;
 
   select b.updated_at into v_billing_updated_at from public.company_billing_accounts b where b.company_id=p_company_id for update;
   select e.gifted_evaluations into v_gift_balance from public.company_entitlements e where e.company_id=p_company_id for update;
@@ -70,13 +86,13 @@ begin
   -- No exception is swallowed: if this insert fails, any gift deduction rolls back.
   insert into public.company_usage_events(company_id,user_id,event_type,subject_key,units,idempotency_key,metadata)
     values(p_company_id,p_user_id,'evaluation_completed',v_subject,1,'evaluation_completed:'||v_subject,
-      jsonb_build_object('valuationCompCount',p_comp_count,'giftedEvaluation',v_recover or p_use_gift,'recoveredGift',v_recover));
+      jsonb_build_object('valuationCompCount',p_comp_count,'giftedEvaluation',v_recover or p_use_gift,'recoveredGift',v_recover,'vehicleIdentity',p_vehicle_identity));
   return 'recorded';
 end;
 $$;
 
-revoke all on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer) from public, anon, authenticated;
-grant execute on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer) to service_role;
+revoke all on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) from public, anon, authenticated;
+grant execute on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) to service_role;
 
 -- This is the first authority rollout. Existing canonical-looking payloads
 -- from a formerly writable table cannot be trusted; stop for manual review

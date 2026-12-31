@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getCurrentCompanyForUser } from "../supabase/company";
 import { checkUsageAllowance, evaluationUsageSubject, getUsageSummary } from "./usage";
@@ -8,6 +9,21 @@ export class CompletionError extends Error {
 type Evidence = {hasUsableValuation:boolean;valuationCompCount:number};
 type Body = Record<string,unknown>;
 const asRecord=(value:unknown):Body=>value && typeof value==="object" && !Array.isArray(value)?value as Body:{};
+// Bind a paid session to its vehicle, not to editable mileage, bid or cost inputs.
+// VIN-less evaluations can only bind to the declared basic vehicle configuration;
+// this is not authentication of the vehicle or upstream listing evidence.
+function vehicleIdentity(body:Body):string|null {
+  const decoded=asRecord(body.decodedVehicle),manual=asRecord(body.manualVehicle);
+  const normalize=(value:unknown)=>typeof value==="string"||typeof value==="number"?String(value).trim().toUpperCase().replace(/\s+/g," "):"";
+  const decodedVin=normalize(decoded.vin),enteredVin=normalize(body.vin);
+  if(decodedVin&&enteredVin&&decodedVin!==enteredVin) throw new CompletionError("Vehicle VIN changed. Start a new evaluation.",409,"VEHICLE_CHANGED");
+  const vin=decodedVin||enteredVin;
+  const basics=[normalize(decoded.year||manual.year),normalize(decoded.make||manual.make),normalize(decoded.model||manual.model)];
+  const trim=normalize(decoded.trim||manual.trim);
+  if(!vin&&!basics.every(Boolean)) return null;
+  const identity=vin?["vin",vin]:["manual",...basics,trim];
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
 
 /** The server derives evidence before invoking this function. The company and
  * existing saved record are resolved from authenticated membership, never body.companyId. */
@@ -17,6 +33,8 @@ export async function completeAuthorityEvaluation(admin:SupabaseClient,userId:st
   const rawId=typeof body.evaluationUsageId==="string"?body.evaluationUsageId.trim():"";
   if(!/^[a-zA-Z0-9:_-]{1,120}$/.test(rawId)) throw new CompletionError("Evaluation session is missing. Reopen and retry.",422,"INVALID_SUBJECT");
   const subjectKey=evaluationUsageSubject({evaluationUsageId:rawId});
+  const identity=vehicleIdentity(body);
+  if(!identity) throw new CompletionError("Vehicle identity is missing. Reopen and retry.",422,"INVALID_VEHICLE");
   // Protect existing priced evaluations created before the new metering contract,
   // while never grandfathering an unpriced saved result.
   if(body.id){
@@ -24,6 +42,8 @@ export async function completeAuthorityEvaluation(admin:SupabaseClient,userId:st
     if(error) throw new Error(error.message);
     if(!data) throw new CompletionError("Evaluation not found.",404,"EVALUATION_NOT_FOUND");
     const prior=asRecord(data.payload);
+    const priorIdentity=vehicleIdentity(prior);
+    if(priorIdentity&&priorIdentity!==identity) throw new CompletionError("Vehicle changed. Start a new evaluation.",409,"VEHICLE_CHANGED");
     const priorId=typeof prior.evaluationUsageId==="string"&&prior.evaluationUsageId.trim()?prior.evaluationUsageId:`saved-${data.id}`;
     if(evaluationUsageSubject({evaluationUsageId:priorId})!==subjectKey)
       throw new CompletionError("Evaluation session changed. Reopen and retry.",409,"SUBJECT_CHANGED");
@@ -53,10 +73,11 @@ export async function completeAuthorityEvaluation(admin:SupabaseClient,userId:st
       p_expected_gift_balance:allowance.summary.giftedEvaluations,
       p_valid_until:deadlines.length?new Date(Math.min(...deadlines)).toISOString():null,
       p_use_gift:allowance.allowed&&"consumesGiftedEvaluation" in allowance&&allowance.consumesGiftedEvaluation===true,
-      p_recovery_only:!allowance.allowed,p_comp_count:evidence.valuationCompCount,
+      p_recovery_only:!allowance.allowed,p_comp_count:evidence.valuationCompCount,p_vehicle_identity:identity,
     });
     if(commitError) throw new Error(commitError.message);
     if(data==="recorded"||data==="already_recorded") return {status:"recorded" as const,subjectKey};
+    if(data==="subject_changed") throw new CompletionError("Vehicle changed. Start a new evaluation.",409,"VEHICLE_CHANGED");
     if(data==="forbidden") throw new CompletionError("Evaluation access unavailable.",403,"FORBIDDEN");
     if(data==="not_recoverable"&&!allowance.allowed) throw new CompletionError(allowance.message,allowance.status,allowance.code);
     if(data!=="retry") throw new Error("Unexpected completion response.");

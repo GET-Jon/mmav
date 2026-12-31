@@ -55,7 +55,7 @@ for(const file of process.argv.slice(2)){
   const expected=current.snapshot;
   const usage=authorityCompletionEvidence(current);
   if(usage.hasUsableValuation){assert.equal(usage.valuationCompCount,current.marketV2.count);assert.ok(current.marketV2.retail!>0);assert.ok(expected.retail!>0);}else assert.equal(usage.valuationCompCount,0);
-  const body={manualVehicle:{year:String(vehicle.year)},targetMileage:vehicle.mileage,valuationInput:valuation,
+  const body={manualVehicle:{year:String(vehicle.year),make:vehicle.make,model:vehicle.model,trim:vehicle.trim},targetMileage:vehicle.mileage,valuationInput:valuation,
     finalTargetOverride:decisionNow.market.manualOverride?valuation.targetResaleUsed:null,comps,assumptionsSnapshot:assumptions,
     decisionAuthorityInput:{market:vehicle,decision:decisionNow,timing,context:input.clarificationContext,responses,expected}};
   const authority=recomputeAuthority(JSON.parse(JSON.stringify(body))).authoritativeDecision;

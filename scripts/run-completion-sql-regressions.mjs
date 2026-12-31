@@ -37,15 +37,18 @@ try {
   const revision=async company=>(await get("select updated_at::text as rev from company_billing_accounts where company_id=$1",[company])).rev;
   const balance=async company=>Number((await get("select gifted_evaluations as n from company_entitlements where company_id=$1",[company])).n);
   const used=async company=>Number((await get("select count(*) as n from company_usage_events where company_id=$1 and event_type='evaluation_completed'",[company])).n);
-  async function commit(company,user,subject,expected,gifts,{gift=false,recovery=false,deadline=null,rev}={}){
-    return (await get(`select ${fn}($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as result`,[company,user,subject,expected,rev??await revision(company),gifts,deadline,gift,recovery,4])).result;
+  async function commit(company,user,subject,expected,gifts,{gift=false,recovery=false,deadline=null,rev,identity="a".repeat(64)}={}){
+    return (await get(`select ${fn}($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as result`,[company,user,subject,expected,rev??await revision(company),gifts,deadline,gift,recovery,4,identity])).result;
   }
-  assert.equal((await get("select has_function_privilege('authenticated',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer)`])).allowed,false);
-  assert.equal((await get("select has_function_privilege('anon',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer)`])).allowed,false);
-  assert.equal((await get("select has_function_privilege('service_role',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer)`])).allowed,true);
+  assert.equal((await get("select has_function_privilege('authenticated',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text)`])).allowed,false);
+  assert.equal((await get("select has_function_privilege('anon',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text)`])).allowed,false);
+  assert.equal((await get("select has_function_privilege('service_role',$1,'execute') as allowed",[`${fn}(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text)`])).allowed,true);
   assert.equal(await commit(a,v,"cross-tenant",0,0),"forbidden");
   assert.equal(await commit(a,u,"trial-a",0,0),"recorded");
   assert.equal(await commit(a,u,"trial-a",0,0),"already_recorded");
+  assert.equal(await commit(a,u,"trial-a",0,0,{identity:"b".repeat(64)}),"subject_changed");
+  assert.equal(await used(a),1);
+  assert.equal((await get("select metadata->>'vehicleIdentity' as identity from company_usage_events where company_id=$1 and subject_key='trial-a'",[a])).identity,"a".repeat(64));
   assert.equal(await commit(a,u,"stale-other-subject",0,0),"retry");
   assert.equal(await commit(a,u,"stale-revision",1,0,{rev:"2000-01-01T00:00:00Z"}),"retry");
   assert.equal(await commit(a,u,"expired-window",1,0,{deadline:"2000-01-01T00:00:00Z"}),"retry");
@@ -74,6 +77,10 @@ try {
   assert.equal(await balance(a),0);
   assert.equal(await used(a),4);
   assert.equal(await used(b),1);
+  await db.query("insert into company_usage_events(company_id,event_type,subject_key,idempotency_key) values ($1,'evaluation_completed','legacy-completion','evaluation_completed:legacy-completion')",[b]);
+  assert.equal(await commit(b,v,"legacy-completion",2,0,{identity:"b".repeat(64)}),"already_recorded");
+  assert.equal(await commit(b,v,"legacy-completion",2,0,{identity:"a".repeat(64)}),"subject_changed");
+  assert.equal(await used(b),2);
   await db.query("insert into billing_events(stripe_event_id,company_id,event_type) values ('a-event',$1,'fixture'),('b-event',$2,'fixture')",[a,b]);
   await db.query("insert into auction_evaluations(company_id,vehicle_title) values ($1,'A car'),($2,'B car')",[a,b]);
   async function asUser(id,role,check){
