@@ -91,6 +91,8 @@ try {
   }
   const ids=async(table)=> (await db.query("select distinct company_id from "+table+" order by company_id")).rows.map(r=>r.company_id);
   await asUser(u,"service_role",async()=>{
+    await assert.rejects(()=>db.query("insert into lot_logic_internal.completion_write_scope values(pg_current_xact_id(),pg_backend_pid(),$1,'forged')",[a]),/permission denied/);
+    await assert.rejects(()=>db.query("select * from lot_logic_internal.completion_write_scope"),/permission denied/);
     await assert.rejects(()=>db.query("select consume_company_evaluation_credit($1,'old-debit')",[a]),/permission denied/);
     await assert.rejects(()=>db.query("insert into company_usage_events(company_id,event_type,subject_key) values($1,'evaluation_completed','old-direct')",[a]),/upgraded/);
     await assert.rejects(()=>db.query("insert into company_evaluation_credit_ledger(company_id,delta,reason,subject_key) values($1,-1,'evaluation_consumed','old-direct')",[a]),/upgraded/);
@@ -107,6 +109,15 @@ try {
   });
   assert.equal(await balance(a),0);
   assert.equal(await used(a),5);
+  assert.equal(Number((await get("select count(*) as n from lot_logic_internal.completion_write_scope")).n),0);
+  // Within one outer transaction a successful RPC must not authorize another write.
+  await db.exec("begin; set local role service_role");
+  try {
+    assert.equal(await commit(a,u,"transaction-bound",5,0),"recorded");
+    await assert.rejects(()=>db.query("insert into company_usage_events(company_id,event_type,subject_key) values($1,'evaluation_completed','transaction-bound')",[a]),/upgraded/);
+  } finally { await db.exec("rollback"); }
+  assert.equal(await used(a),5);
+  assert.equal(Number((await get("select count(*) as n from lot_logic_internal.completion_write_scope")).n),0);
   await asUser(u,"authenticated",async()=>{
     for(const table of ["company_billing_accounts","company_entitlements","company_usage_events","billing_events","company_evaluation_credit_ledger","auction_evaluations"])assert.deepEqual(await ids(table),[a],table+" must enforce tenant RLS");
     await assert.rejects(()=>db.query("update company_entitlements set gifted_evaluations=100 where company_id=$1",[a]),/permission denied/);
