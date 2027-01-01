@@ -1,4 +1,20 @@
 -- Lot Logic 2.0 only: one transaction for a verified completion and any gift debit.
+-- Private, transaction-scoped authorization for the legacy-writer fence.
+-- Managed Supabase rejects the custom function SET parameter used in the
+-- first candidate. A marker cannot be forged by the service-role caller;
+-- its scope is both the database transaction and the precise company/subject.
+create schema lot_logic_internal;
+revoke all on schema lot_logic_internal from public, anon, authenticated, service_role;
+create table lot_logic_internal.completion_write_scope (
+  transaction_id xid8 not null,
+  backend_pid integer not null,
+  company_id uuid not null,
+  subject_key text not null,
+  primary key(transaction_id, backend_pid, company_id, subject_key)
+);
+alter table lot_logic_internal.completion_write_scope enable row level security;
+revoke all on lot_logic_internal.completion_write_scope from public, anon, authenticated, service_role;
+
 -- The service route evaluates the existing allowance policy, then compares its
 -- preflight snapshot under a per-company lock. A stale preflight must be retried.
 create or replace function public.commit_lot_logic_evaluation_completion(
@@ -48,10 +64,15 @@ begin
         and e.units>0 and e.metadata->>'vehicleIdentity' is not null
         and e.metadata->>'vehicleIdentity'<>p_vehicle_identity
     ) then return 'subject_changed'; end if;
+    insert into lot_logic_internal.completion_write_scope
+      values(pg_current_xact_id(),pg_backend_pid(),p_company_id,v_subject);
     update public.company_usage_events e
       set metadata=e.metadata||jsonb_build_object('vehicleIdentity',p_vehicle_identity)
       where e.company_id=p_company_id and e.event_type='evaluation_completed' and e.subject_key=v_subject
         and e.units>0 and e.metadata->>'vehicleIdentity' is null;
+    delete from lot_logic_internal.completion_write_scope
+      where transaction_id=pg_current_xact_id() and backend_pid=pg_backend_pid()
+        and company_id=p_company_id and subject_key=v_subject;
     return 'already_recorded';
   end if;
 
@@ -73,26 +94,34 @@ begin
       or (p_valid_until is not null and clock_timestamp()>=p_valid_until) then
       return 'retry';
     end if;
-    if p_use_gift then
-      if v_gift_balance<=0 then return 'retry'; end if;
-      update public.company_entitlements
-        set gifted_evaluations=gifted_evaluations-1,updated_at=now()
-        where company_id=p_company_id;
-      insert into public.company_evaluation_credit_ledger(company_id,delta,reason,subject_key,metadata)
-        values(p_company_id,-1,'evaluation_consumed',v_subject,jsonb_build_object('balance_after',v_gift_balance-1));
-    end if;
+    if p_use_gift and v_gift_balance<=0 then return 'retry'; end if;
+  end if;
+
+  insert into lot_logic_internal.completion_write_scope
+    values(pg_current_xact_id(),pg_backend_pid(),p_company_id,v_subject);
+  if not v_recover and p_use_gift then
+    update public.company_entitlements
+      set gifted_evaluations=gifted_evaluations-1,updated_at=now()
+      where company_id=p_company_id;
+    insert into public.company_evaluation_credit_ledger(company_id,delta,reason,subject_key,metadata)
+      values(p_company_id,-1,'evaluation_consumed',v_subject,jsonb_build_object('balance_after',v_gift_balance-1));
   end if;
 
   -- No exception is swallowed: if this insert fails, any gift deduction rolls back.
   insert into public.company_usage_events(company_id,user_id,event_type,subject_key,units,idempotency_key,metadata)
     values(p_company_id,p_user_id,'evaluation_completed',v_subject,1,'evaluation_completed:'||v_subject,
       jsonb_build_object('valuationCompCount',p_comp_count,'giftedEvaluation',v_recover or p_use_gift,'recoveredGift',v_recover,'vehicleIdentity',p_vehicle_identity));
+  delete from lot_logic_internal.completion_write_scope
+    where transaction_id=pg_current_xact_id() and backend_pid=pg_backend_pid()
+      and company_id=p_company_id and subject_key=v_subject;
   return 'recorded';
 end;
 $$;
 
 revoke all on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) from public, anon, authenticated;
 grant execute on function public.commit_lot_logic_evaluation_completion(uuid,uuid,text,bigint,timestamptz,integer,timestamptz,boolean,boolean,integer,text) to service_role;
+
+lock table public.auction_evaluations in share row exclusive mode;
 
 -- This is the first authority rollout. Existing canonical-looking payloads
 -- from a formerly writable table cannot be trusted; stop for manual review
@@ -143,3 +172,54 @@ where e.target_resale_used>0
     else false
   end
 on conflict(evaluation_id) do nothing;
+
+-- Immutable deploy URLs can keep executing old server code with service_role.
+-- Fail closed at the database boundary, not only at the new application's flag.
+-- The private marker is removed before a successful return; transaction failure
+-- rolls it back. Old handlers cannot write it. This is a version fence, not a
+-- substitute for key security.
+create function public.guard_lot_logic_completion_write() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if (case when TG_TABLE_NAME='company_usage_events'
+           then to_jsonb(NEW)->>'event_type'='evaluation_completed'
+           else (to_jsonb(NEW)->>'delta')::integer<0 end)
+    and not exists (
+      select 1 from lot_logic_internal.completion_write_scope s
+      where s.transaction_id=pg_current_xact_id() and s.backend_pid=pg_backend_pid()
+        and s.company_id=(to_jsonb(NEW)->>'company_id')::uuid
+        and s.subject_key=to_jsonb(NEW)->>'subject_key'
+    ) then
+    raise exception 'Lot Logic has been upgraded. Refresh before completing an evaluation.' using errcode='55000';
+  end if;
+  return NEW;
+end;
+$$;
+revoke all on function public.guard_lot_logic_completion_write() from public, anon, authenticated, service_role;
+create trigger lot_logic_completion_write_guard
+before insert or update on public.company_usage_events for each row execute function public.guard_lot_logic_completion_write();
+create trigger lot_logic_gift_debit_guard
+before insert or update on public.company_evaluation_credit_ledger for each row execute function public.guard_lot_logic_completion_write();
+
+-- Reject the old non-atomic debit endpoint. The negative ledger trigger also
+-- rolls back an old debit transaction if it was already in flight.
+revoke execute on function public.consume_company_evaluation_credit(uuid,text) from public, anon, authenticated, service_role;
+
+-- The matching flag-on save route always supplies these three server-owned
+-- objects, including for an unpriced result. Legacy and flag-off writers
+-- cannot save or overwrite them. Status-only updates and reads are unaffected.
+create function public.guard_lot_logic_authority_save() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if NEW.payload#>>'{authoritativeDecision,schema}' is distinct from 'lot-logic-authoritative-decision/v1'
+    or jsonb_typeof(NEW.payload->'authorityEvidence') is distinct from 'object'
+    or jsonb_typeof(NEW.payload->'authorityCompletion') is distinct from 'object'
+    or coalesce(NEW.payload#>>'{authorityCompletion,status}','') not in ('recorded','historical','unpriced') then
+    raise exception 'Lot Logic has been upgraded. Refresh before saving an evaluation.' using errcode='55000';
+  end if;
+  return NEW;
+end;
+$$;
+revoke all on function public.guard_lot_logic_authority_save() from public, anon, authenticated, service_role;
+create trigger lot_logic_authority_save_guard
+before insert or update of payload on public.auction_evaluations for each row execute function public.guard_lot_logic_authority_save();
