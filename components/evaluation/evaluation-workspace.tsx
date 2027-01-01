@@ -54,6 +54,7 @@ import { buildRefinementEvent, type RefinementEvent, type RefinementSnapshot } f
 import { createCompAuditCsv } from "@/lib/comps-audit-export";
 import { excludeSubjectVinComps, mergeCompCandidates } from "@/lib/autodev/qualified-comps";
 import { defaultAssumptions } from "@/lib/assumptions";
+import { readEvaluationAssumptions, evaluatorReady } from "@/lib/evaluation/assumptions-readiness";
 import { calculateDealerFit } from "@/lib/dealer-fit";
 import { findPrimaryMindfulIntelligenceMatch } from "@/lib/mindful-intelligence";
 import { calculateDealEconomicsScore, calculateValuation } from "@/lib/valuation";
@@ -1313,7 +1314,12 @@ export function EvaluationWorkspace({
   );
 
   const [savedAuthority, setSavedAuthority] = useState(() => authorityEnabled() ? readAuthorityRecord(initialSavedPayload?.authoritativeDecision) : null);
-  const frozenAssumptions = authorityEnabled() && savedAuthority ? initialSavedPayload?.assumptionsSnapshot : undefined;
+  const frozenAssumptions = authorityEnabled() && savedAuthority ? readEvaluationAssumptions(initialSavedPayload?.assumptionsSnapshot) : null;
+  const frozenAssumptionsRef = useRef(Boolean(frozenAssumptions));
+  const companyAssumptionsRef = useRef<Assumptions | null>(null);
+  const [assumptionsLoad, setAssumptionsLoad] = useState<"loading" | "ready" | "error">("loading");
+  const [assumptionsRetry, setAssumptionsRetry] = useState(0);
+  const workspaceReady = evaluatorReady(draftReady, assumptionsLoad);
   const [activeAssumptions, setActiveAssumptions] = useState<Assumptions>(() =>
     frozenAssumptions ?? { ...defaultAssumptions, regionalMarkets: [] });
   const [assumptionsSource, setAssumptionsSource] = useState<
@@ -1330,10 +1336,13 @@ export function EvaluationWorkspace({
   useEffect(() => {
     let cancelled = false;
 
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    setAssumptionsLoad("loading");
     async function loadSavedAssumptions() {
       try {
         const response = await fetch("/api/assumptions", {
-          cache: "no-store",
+          cache: "no-store", signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -1342,16 +1351,19 @@ export function EvaluationWorkspace({
 
         const data = await response.json();
 
-        if (!cancelled && data?.assumptions) {
+        const loaded = readEvaluationAssumptions(data?.assumptions);
+        if (!loaded) throw new Error("Invalid dealership assumptions.");
+        if (!cancelled) {
+          companyAssumptionsRef.current = loaded;
           // A saved V2 result uses the assumptions under which it was saved.
           // Dealer profile edits remain explicit actions.
-          if (!frozenAssumptions) setActiveAssumptions(data.assumptions);
+          if (!frozenAssumptionsRef.current) setActiveAssumptions(loaded);
           setCanEditPurchasingProfile(data.canEditPurchasingProfile === true);
           setNeedsDealershipZip(Boolean(data.needsDealershipZip));
           setDealershipProfile(data.dealershipProfile || { zip: "", websiteUrl: "" });
           setAssumptionsSource(data.source === "saved" ? "saved" : "default");
 
-          if (!initialSavedEvaluationId && decodedVehicle) {
+          if (!initialSavedEvaluationId && !frozenAssumptionsRef.current && decodedVehicle) {
             const profileMatch = getAppliedVehicleProfile(
               data.assumptions,
               decodedVehicle,
@@ -1381,9 +1393,15 @@ export function EvaluationWorkspace({
               );
             }
           }
+          setAssumptionsLoad("ready");
         }
       } catch (error) {
-        console.error("Failed to load saved assumptions:", error);
+        if (!cancelled) {
+          setAssumptionsLoad("error");
+          console.error("Failed to load saved assumptions:", error);
+        }
+      } finally {
+        window.clearTimeout(timeout);
       }
     }
 
@@ -1391,8 +1409,15 @@ export function EvaluationWorkspace({
 
     return () => {
       cancelled = true;
+      controller.abort();
+      window.clearTimeout(timeout);
     };
-  }, []);
+  }, [assumptionsRetry]);
+
+  function releaseSavedAssumptions() {
+    frozenAssumptionsRef.current = false;
+    if (companyAssumptionsRef.current) setActiveAssumptions(companyAssumptionsRef.current);
+  }
 
   useEffect(() => {
     if (!conditionAnalysisLoading) {
@@ -1453,7 +1478,15 @@ export function EvaluationWorkspace({
       const continuation = readDraftContinuation(draft);
       if(authorityEnabled() && typeof draft.completionConfirmedFor==="string" && draft.completionConfirmedFor===draft.evaluationUsageId) setCompletionConfirmedFor(draft.completionConfirmedFor);
       setSavedEvaluationId(continuation.savedEvaluationId);
-      if (authorityEnabled() && continuation.savedEvaluationId) setSavedAuthority(readAuthorityRecord(draft.savedAuthority));
+      if (authorityEnabled() && continuation.savedEvaluationId) {
+        const authority = readAuthorityRecord(draft.savedAuthority);
+        setSavedAuthority(authority);
+        const snapshot = authority ? readEvaluationAssumptions(draft.assumptionsSnapshot) : null;
+        if (snapshot) {
+          frozenAssumptionsRef.current = true;
+          setActiveAssumptions(snapshot);
+        }
+      }
       setShadowAnswers(continuation.shadowClarification);
       manuallyEditedCostsRef.current = continuation.manuallyEditedCosts;
       // A cost-edit checkpoint is tab-local and survives an unexpected remount.
@@ -1664,7 +1697,7 @@ export function EvaluationWorkspace({
   } | null>(null);
 
   useEffect(() => {
-    if (!draftReady) return;
+    if (!workspaceReady) return;
     const scope = verdictEvidenceScope({ evaluationUsageId, vin, decodedVehicle, targetMileage });
     const searching = evaluationRunning || marketCheckLoading || compSearchImproving || autoDevDiscoveryLoading;
     const checkpoint = verdictEvidenceCheckpoint.current;
@@ -1716,6 +1749,7 @@ export function EvaluationWorkspace({
           completionConfirmedFor,
           savedEvaluationId,
           savedAuthority,
+          ...(authorityEnabled() && savedEvaluationId && savedAuthority ? { assumptionsSnapshot: activeAssumptions } : {}),
           shadowClarification: shadowAnswers,
           manuallyEditedCosts: manuallyEditedCostsRef.current,
           vin,
@@ -1760,6 +1794,8 @@ export function EvaluationWorkspace({
     completionConfirmedFor,
     savedEvaluationId,
     savedAuthority,
+    activeAssumptions,
+    workspaceReady,
     shadowAnswers,
     vin,
     auctionSite,
@@ -2065,10 +2101,10 @@ export function EvaluationWorkspace({
         .join(" / ")
     : [vehicleMake, vehicleModel].filter(Boolean).join(" ");
   useEffect(()=>{
-    if(!initialSearchDeferred||!initialSearchApproved||configurationDialogOpen||!draftReady||!decodedVehicle||marketCheckLoading||marketCheckInFlightRef.current)return;
+    if(!initialSearchDeferred||!initialSearchApproved||configurationDialogOpen||!workspaceReady||!decodedVehicle||marketCheckLoading||marketCheckInFlightRef.current)return;
     setInitialSearchDeferred(false);setInitialSearchApproved(false);
     void pullMarketCheckComps(decodedVehicle);
-  },[initialSearchDeferred,initialSearchApproved,configurationDialogOpen,draftReady,decodedVehicle,marketCheckLoading]);
+  },[initialSearchDeferred,initialSearchApproved,configurationDialogOpen,workspaceReady,decodedVehicle,marketCheckLoading]);
   const vehicleBodyClass =
     decodedVehicle?.bodyClass || manualVehicle.bodyClass || "";
 
@@ -2572,8 +2608,9 @@ export function EvaluationWorkspace({
     setManualVehicle(initialManualVehicle);
     setVin(decoded.vin);
 
+    const nextAssumptions = companyAssumptionsRef.current ?? activeAssumptions;
     const profileMatch = getAppliedVehicleProfile(
-      activeAssumptions,
+      nextAssumptions,
       decoded,
       0,
     );
@@ -2602,7 +2639,7 @@ export function EvaluationWorkspace({
     };
 
     const classifiedEvaluation = matchingCostDefault
-      ? applyCostDefaultToEvaluation(baseEvaluation,matchingCostDefault,activeAssumptions)
+      ? applyCostDefaultToEvaluation(baseEvaluation,matchingCostDefault,nextAssumptions)
       : baseEvaluation;
     const selectedSource = dealSourceForValue(dealSources,auctionSite);
     setEvaluation(selectedSource ? {...classifiedEvaluation,costs:{
@@ -2628,6 +2665,7 @@ export function EvaluationWorkspace({
     setCompSearchImprovementStatus("");
     setSavedEvaluationId(null);
     setSavedAuthority(null);
+    releaseSavedAssumptions();
     setSaveStatus("");
     setConditionReviewStatus("unreviewed");
     setConditionAssessments(initialConditionAssessments);
@@ -2675,6 +2713,7 @@ export function EvaluationWorkspace({
     setMarketCheckApiUsage(null);
     setSavedEvaluationId(null);
     setSavedAuthority(null);
+    releaseSavedAssumptions();
     setSaveStatus("");
     setConditionReviewStatus("unreviewed");
     setConditionAssessments(initialConditionAssessments);
@@ -4542,6 +4581,7 @@ export function EvaluationWorkspace({
 
     setSavedEvaluationId(null);
     setSavedAuthority(null);
+    releaseSavedAssumptions();
     setSaveStatus("");
     setSaveLoading(false);
 
@@ -5049,7 +5089,8 @@ export function EvaluationWorkspace({
         trim: manualOverride.trim,
       }));
       setSavedEvaluationId(null);
-    setSavedAuthority(null);
+      setSavedAuthority(null);
+      releaseSavedAssumptions();
       setSaveStatus("");
       setFinalTargetOverride(null);
       setVehicleStepConfirmed(true);
@@ -5804,7 +5845,7 @@ export function EvaluationWorkspace({
   useEffect(() => {
     if (activeStage !== "market" || verdictTransitioning || configurationDialogOpen || compMarketEditorOpen || restoredSearchInterrupted || configurationSearchPending || (familyLabelInTrim && !configurationValues.drivetrain) || !marketCheckSearchMeta || marketCheckLoading ||
         evaluationRunning || compSearchImproving || autoDevDiscoveryLoading || compSearchHandedOff ||
-        automaticCompSearchCompleted || !draftReady || !targetMileage ||
+        automaticCompSearchCompleted || !workspaceReady || !targetMileage ||
         (primaryMarket && searchCoverage.needsCrossCheck ? automaticMarketPassFinished : (
           (primaryMarket ? primaryMarket.closeCount : compSummary.primaryCompCount || 0) >= 4 ||
           compSearchRecommendation.action === "complete" ||
@@ -5816,7 +5857,7 @@ export function EvaluationWorkspace({
   // Runs when initial MarketCheck results finish; internal guards prevent repeat requests.
   }, [activeStage, marketCheckLoading, evaluationRunning, compSearchImproving, autoDevDiscoveryLoading,
       marketCheckSearchMeta, compSearchHandedOff, automaticCompSearchCompleted,
-      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, draftReady, targetMileage, configurationSearchPending, restoredSearchInterrupted, verdictTransitioning, configurationDialogOpen, compMarketEditorOpen, familyLabelInTrim, configurationValues.drivetrain]);
+      compSummary.primaryCompCount, primaryMarket?.closeCount, searchCoverage.needsCrossCheck, searchCoverage.extraMarketBudget, automaticMarketPassFinished, workspaceReady, targetMileage, configurationSearchPending, restoredSearchInterrupted, verdictTransitioning, configurationDialogOpen, compMarketEditorOpen, familyLabelInTrim, configurationValues.drivetrain]);
 
   const compActionButtonLabels: Record<string, string> = {
     "expand-geography": "Search Additional Nearby Markets →",
@@ -5839,18 +5880,27 @@ export function EvaluationWorkspace({
   const continuePrimary=marketConfidence==="High"||marketConfidence==="Medium"||sufficientPricingDepth;
   const crossCheckRecommended=Boolean(primaryMarket && searchCoverage.needsCrossCheck);
   const autoSearchSettled=canAutoAdvanceAfterSearch({handedOff:compSearchHandedOff,automaticPassFinished:automaticMarketPassFinished,refinementTracking,needsCrossCheck:crossCheckRecommended,lastSearch});
-  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && draftReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : !needsCompSearch) && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && autoSearchSettled && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : compSummary.includedCount>0 && finalTargetUsed>0) && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
+  const autoVerdictReady=autoVerdictArmed && activeStage==="market" && conditionStepConfirmed && workspaceReady && !marketSearchInProgress && !verdictTransitioning && !usageLimitMessage && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : !needsCompSearch) && !restoredSearchInterrupted && !configurationSearchPending && !configurationDialogOpen && !compMarketEditorOpen && autoSearchSettled && primaryMarket?.confidence==="High" && primaryMarket.diagnostics?.variability!=="High" && primaryReview?.snapshot.retail!=null && (authorityEnabled() ? authorityCompletionEvidence(primaryReview).hasUsableValuation : compSummary.includedCount>0 && finalTargetUsed>0) && !!vehicleTrim && !(primaryReview?.questions.length) && !engineReviewInput.market.manualOverride;
   useEffect(()=>{
     if(!autoVerdictReady)return;
     const timer=window.setTimeout(()=>{void continueToVerdict();},850);
     return ()=>window.clearTimeout(timer);
   },[autoVerdictReady, evaluationUsageId, primaryReview?.snapshot.retail]);
 
-  if (!draftReady) return (
+  if (!workspaceReady && assumptionsLoad === "error") return (
+    <main className="min-h-screen bg-[#f5f7fb] p-4 text-slate-950">
+      <div role="alert" className="mx-auto max-w-xl space-y-3 rounded-xl border border-amber-200 bg-white p-5">
+        <p className="font-bold">Your dealership settings could not be loaded.</p>
+        <p className="text-sm text-slate-600">Your evaluation is preserved. Retry before reviewing or saving a buy recommendation.</p>
+        <button type="button" className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-bold text-white" onClick={() => setAssumptionsRetry(value => value + 1)}>Retry</button>
+      </div>
+    </main>
+  );
+  if (!workspaceReady) return (
     <main className="min-h-screen bg-[#f5f7fb] p-8 text-slate-950">
       <div role="status" aria-live="polite" className="mx-auto flex max-w-xl items-center gap-3 rounded-xl border border-blue-100 bg-white p-5 text-sm font-bold text-blue-800">
         <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700" />
-        Restoring evaluation…
+        {draftReady ? "Loading dealership settings…" : "Restoring evaluation…"}
       </div>
     </main>
   );
@@ -7646,7 +7696,7 @@ export function EvaluationWorkspace({
         </div>
       ) : null}
 
-      {purchasingProfileOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setPurchasingProfileOpen(false)}><div role="dialog" aria-modal="true" aria-label="Dealer profile" className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-end"><button type="button" aria-label="Close dealer profile" onClick={()=>setPurchasingProfileOpen(false)} className="rounded-full px-3 py-1 text-slate-500">✕</button></div><PurchasingPreferencesEditor initial={activeAssumptions.purchasingProfile} canEdit={canEditPurchasingProfile} onSaved={profile=>{setActiveAssumptions(previous=>({...previous,purchasingProfile:profile}));setPurchasingProfileOpen(false);}} /></div></div>}
+      {purchasingProfileOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setPurchasingProfileOpen(false)}><div role="dialog" aria-modal="true" aria-label="Dealer profile" className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-end"><button type="button" aria-label="Close dealer profile" onClick={()=>setPurchasingProfileOpen(false)} className="rounded-full px-3 py-1 text-slate-500">✕</button></div><PurchasingPreferencesEditor initial={activeAssumptions.purchasingProfile} canEdit={canEditPurchasingProfile} onSaved={profile=>{if(companyAssumptionsRef.current)companyAssumptionsRef.current={...companyAssumptionsRef.current,purchasingProfile:profile};setActiveAssumptions(previous=>({...previous,purchasingProfile:profile}));setPurchasingProfileOpen(false);}} /></div></div>}
       {profitGoalsOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4" onClick={()=>setProfitGoalsOpen(false)}><div role="dialog" aria-modal="true" aria-label="Profit goals" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={e=>e.stopPropagation()}><div className="flex justify-between"><h2 className="text-xl font-black">Profit Goals</h2><button type="button" aria-label="Close profit goals" onClick={()=>setProfitGoalsOpen(false)}>✕</button></div><p className="mt-2 text-sm text-slate-600">Lot Logic targets at least {money(Math.max(2500,activeAssumptions.bidSettings.minimumTargetProfit))} in gross profit and increases the target with acquisition cost. Set a higher minimum for this deal if desired.</p><div className="mt-4 rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-500">Current suggested profit target</p><strong className="text-xl">{primaryReview ? primaryMoney(expectedScenario?.requiredProfit) : money(valuation.desiredProfitTarget)}</strong></div><label className="mt-4 block text-sm font-bold">Your minimum profit for this deal ($)<input type="number" min={0} step={100} value={valuationInput.targetProfit} onChange={e=>updateEvaluationField("targetProfit",Math.max(0,Number(e.target.value)||0))} className="mt-1 w-full rounded-xl border border-slate-200 p-3" /></label><p className="mt-1 text-xs text-slate-500">Enter 0 to use the automatic target. Higher targets lower the suggested purchase limit.</p><button type="button" className="mt-4 w-full rounded-xl bg-slate-950 p-3 text-sm font-bold text-white" onClick={()=>setProfitGoalsOpen(false)}>Done</button></div></div>}
       {bidLogicOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 backdrop-blur-sm">
@@ -8552,7 +8602,7 @@ export function EvaluationWorkspace({
             </div>
           )}
 
-          {activeStage==="market"&&engineReviewBase&&engineReviewRefined&&<MarketClarification questions={engineReviewBase.questions} responses={engineReviewResponses} onAnswer={(id,value)=>{const values={...engineReviewResponses};if(value)values[id]=value;else delete values[id];setShadowAnswers({scope:engineReviewScope,values});}} applied={engineReviewRefined.clarificationApplied} retail={engineReviewRefined.snapshot.retail} ceiling={engineReviewRefined.snapshot.decision.expectedCeiling}/>}
+          {activeStage==="market"&&engineReviewBase&&engineReviewRefined&&<MarketClarification authoritative={authorityEnabled()} questions={engineReviewBase.questions} responses={engineReviewResponses} onAnswer={(id,value)=>{const values={...engineReviewResponses};if(value)values[id]=value;else delete values[id];setShadowAnswers({scope:engineReviewScope,values});}} applied={engineReviewRefined.clarificationApplied} retail={engineReviewRefined.snapshot.retail} ceiling={engineReviewRefined.snapshot.decision.expectedCeiling}/>}
 
           {activeStage === "market" && (comps.length > 0 || needsCompSearch) ? (
             <section ref={compSectionRef} className="mt-4 scroll-mt-4" aria-busy={marketSearchInProgress}>

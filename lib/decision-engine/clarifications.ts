@@ -32,7 +32,7 @@ export function buildClarifications(market:MarketInput,estimate:MarketEstimate,d
       const scenario=evaluateV2({...baseline,valuation:{...baseline.valuation,targetResaleUsed:g.retail},
         market:{count:g.count,confidence:"Low",provisional:true,median:g.retail}});
       return {value:g.value,label:g.label,count:g.count,retail:g.retail,ceiling:scenario.expectedCeiling,
-        guidance:"Confirm this trim to use its qualified same-year cohort in the 2.0 preview. Engine, equipment, condition and geography may still differ; pricing remains provisional."};
+        guidance:"Confirm this trim to use its qualified same-year cohort in the estimate. Engine, equipment, condition and geography may still differ; pricing remains provisional."};
     });
     options.sort((a,b)=>(b.count??0)-(a.count??0)||a.value.localeCompare(b.value));
     const ceilings=options.map(o=>o.ceiling).filter((x):x is number=>x!==null&&x!==undefined);
@@ -52,7 +52,7 @@ export function buildClarifications(market:MarketInput,estimate:MarketEstimate,d
     const viable=bid<=0||atBid(result,bid)||atBid(clear,bid);
     if(viable&&(shift>=threshold||crosses)){
       out.push({id:"condition",question:"Can you verify the vehicle has no material condition or title issues?",why:`Our current downside cost policy reduces the indicative adverse bid ceiling by ${money(shift)} versus a completed clear review. This is a stress assumption, not observed repair cost.`,basis:"policy-stress",materiality:shift,
-        options:[{value:"clear",label:"Reviewed — no material issues reported",adverseCeiling:clearAdverse,guidance:"Confirm only if you have reviewed the vehicle and title. The 2.0 preview will retain existing costs and downside risk."},{value:"issues",label:"Known issues or title concerns",guidance:"Enter the known issues and estimated costs in Condition before committing capital."},unknownOption]});
+        options:[{value:"clear",label:"Reviewed — no material issues reported",adverseCeiling:clearAdverse,guidance:"Confirm only if you have reviewed the vehicle and title. The estimate will retain existing costs and downside risk."},{value:"issues",label:"Known issues or title concerns",guidance:"Enter the known issues and estimated costs in Condition before committing capital."},unknownOption]});
     }
   }
   // Known contradiction first, then biggest evidenced decision impact. At most two actionable prompts.
